@@ -119,6 +119,14 @@ type SessionStart struct {
 	Coverage Coverage `json:"coverage"`
 
 	DaemonVersion string `json:"daemon_version,omitempty"`
+
+	// PolicyVersion identifies the rules every decision of the session was
+	// made by: their name, version and digest.
+	PolicyVersion string `json:"policy_version,omitempty"`
+
+	// WeakenedSafeguards are protections the rules did not provide. With any,
+	// the session did not have full protection.
+	WeakenedSafeguards []string `json:"weakened_safeguards,omitempty"`
 }
 
 // Coverage is what the attached probes could observe for a session. A missing

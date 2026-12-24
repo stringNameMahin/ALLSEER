@@ -201,14 +201,16 @@ func run(args []string) int {
 		Groups:    daemon.CgroupGroups{M: mgr},
 		Host:      daemon.ProcHost{},
 		Policy:    pe,
-		Risk:      re,
-		Audit:     sink,
-		Resolvers: daemon.Resolvers("/etc/resolv.conf"),
-		Logger:    log,
-		Version:   buildinfo.String(),
-		Prober:    selfTestProber,
-		Leftovers: leftovers,
-		Alive:     func() { notify(log, sdnotify.Alive) },
+
+		PolicyVersion: rs.Identity(),
+		Risk:          re,
+		Audit:         sink,
+		Resolvers:     daemon.Resolvers("/etc/resolv.conf"),
+		Logger:        log,
+		Version:       buildinfo.String(),
+		Prober:        selfTestProber,
+		Leftovers:     leftovers,
+		Alive:         func() { notify(log, sdnotify.Alive) },
 	})
 	if err != nil {
 		log.Error("building daemon", "err", err)
@@ -231,7 +233,10 @@ func run(args []string) int {
 			log.Error("control socket stopped", "err", err)
 		}
 	}()
-	log.Info("allseerd ready", "socket", cfg.Daemon.SocketPath, "mode", cfg.Policy.DefaultMode,
+	for _, s := range policy.Weakened(ctx, pe, cfg.Policy.DefaultMode) {
+		log.Error("reduced protection: the loaded rules do not provide a safeguard", "rules", cfg.Policy.RuleSetPath, "missing", s)
+	}
+	log.Info("allseerd ready", "rules", rs.Identity(), "socket", cfg.Daemon.SocketPath, "mode", cfg.Policy.DefaultMode,
 		"audit", cfg.Audit.Path, "enforcer", daemon.MechanismCgroup, "cgroups", mgr.Base())
 
 	notify(log, sdnotify.Ready)

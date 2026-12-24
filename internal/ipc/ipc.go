@@ -276,6 +276,13 @@ type StatusResponse struct {
 	// Containment reports which whole-tree actions the host supports.
 	Containment containment.Capabilities `json:"containment"`
 
+	// PolicyVersion identifies the loaded rules.
+	PolicyVersion string `json:"policy_version,omitempty"`
+
+	// WeakenedSafeguards are protections the loaded rules do not provide in the
+	// default mode. With any, protection is not full.
+	WeakenedSafeguards []string `json:"weakened_safeguards,omitempty"`
+
 	// Enforcer is what the active enforcer can actually do.
 	Enforcer decision.EnforcerCapabilities `json:"enforcer"`
 }

@@ -44,7 +44,16 @@
         "cgroup_id": { "type": "integer", "minimum": 0 },
         "envelope": { "$ref": "ece.v1alpha1.schema.json" },
         "coverage": { "$ref": "#/$defs/coverage" },
-        "daemon_version": { "type": "string" }
+        "daemon_version": { "type": "string" },
+        "policy_version": {
+          "description": "Name, version and digest of the rules every decision of the session was made by.",
+          "type": "string"
+        },
+        "weakened_safeguards": {
+          "description": "Protections the rules did not provide. With any, the session did not have full protection.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
       }
     },
 

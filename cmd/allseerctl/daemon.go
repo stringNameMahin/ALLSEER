@@ -72,6 +72,12 @@ func runStatus(args []string) int {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "daemon\t%s (protocol %s), up %s\n", st.Version, st.ProtocolVersion, time.Duration(st.Uptime*float64(time.Second)).Round(time.Second))
 	fmt.Fprintf(w, "default mode\t%s\n", st.Mode)
+	if st.PolicyVersion != "" {
+		fmt.Fprintf(w, "rules\t%s\n", st.PolicyVersion)
+	}
+	for _, s := range st.WeakenedSafeguards {
+		fmt.Fprintf(w, "protection\tREDUCED: the rules do not ensure that %s\n", s)
+	}
 	fmt.Fprintf(w, "sessions\t%d live\n", st.ActiveSessions)
 	health := "healthy"
 	switch {

@@ -20,6 +20,7 @@ import (
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry/synth"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
+	"github.com/stringNameMahin/ALLSEER/pkg/ece"
 )
 
 // recordsOf returns the session records of one kind, in write order.
@@ -326,6 +327,44 @@ func TestEnforceSessionsAreRefusedOnDegradedTelemetry(t *testing.T) {
 	for _, want := range []string{"telemetry is degraded on this host", "dropped fs.write grant: no probe on this host observes it"} {
 		if !slices.ContainsFunc(resp.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
 			t.Errorf("warnings %q do not say %q", resp.Warnings, want)
+		}
+	}
+}
+
+// Rules that leave something open are named wherever protection is claimed: in
+// the status, to whoever starts a session, and in the audit log.
+func TestReducedProtectionIsReported(t *testing.T) {
+	open, err := policy.NewEngine(&policy.RuleSet{Name: "open", Version: "1", DefaultAction: ece.ActionAllow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, weak := range map[string]bool{"shipped rules": false, "open rules": true} {
+		r := newRigWith(t, policy.ModeEnforce, time.Minute, func(_ *rig, o *Options) {
+			o.PolicyVersion = "v-test"
+			if weak {
+				o.Policy = open
+			}
+		})
+		ctx := context.Background()
+		st, err := r.client.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := r.client.CreateSession(ctx, ipc.CreateSessionRequest{Prompt: "run the go tests", WorkspaceRoot: r.ws})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.start(t, "run the go tests")
+		starts := recordsOf[decision.SessionStart](r.audit)
+		if len(starts) != 1 {
+			t.Fatalf("%s: %d session starts", name, len(starts))
+		}
+		if (len(st.WeakenedSafeguards) > 0) != weak || (len(starts[0].WeakenedSafeguards) > 0) != weak ||
+			strings.Contains(strings.Join(resp.Warnings, "\n"), "reduced protection") != weak {
+			t.Errorf("%s: status %q, session start %q, warnings %q", name, st.WeakenedSafeguards, starts[0].WeakenedSafeguards, resp.Warnings)
+		}
+		if st.PolicyVersion != "v-test" || starts[0].PolicyVersion != "v-test" {
+			t.Errorf("%s: rules %q in the status, %q in the log", name, st.PolicyVersion, starts[0].PolicyVersion)
 		}
 	}
 }

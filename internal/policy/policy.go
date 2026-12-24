@@ -16,6 +16,7 @@ package policy
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/stringNameMahin/ALLSEER/internal/validator"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
@@ -158,6 +159,16 @@ type RuleSet struct {
 	DefaultAction ece.Action `json:"default_action" yaml:"default_action"`
 
 	Rules []Rule `json:"rules" yaml:"rules"`
+
+	// Digest is the SHA-256 of the file the rules came from.
+	Digest string `json:"-" yaml:"-"`
+}
+
+// Identity names exactly which rules these are, for the audit log. The version
+// is what the author wrote, which an edit does not have to change; the digest is
+// not.
+func (rs *RuleSet) Identity() string {
+	return fmt.Sprintf("%s %s sha256:%s", rs.Name, rs.Version, rs.Digest)
 }
 
 // Loader reads rule sets from storage.

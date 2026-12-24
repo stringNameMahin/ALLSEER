@@ -558,6 +558,9 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	if req.Mode != "" && mode != req.Mode {
 		warnings = append(warnings, fmt.Sprintf("requested mode %s is weaker than the configured %s; running in %s", req.Mode, mode, mode))
 	}
+	for _, s := range policy.Weakened(ctx, d.policy, mode) {
+		warnings = append(warnings, "reduced protection: the loaded rules do not ensure that "+s)
+	}
 	if cov := d.tel.Coverage(); cov.Degraded {
 		warnings = append(warnings, fmt.Sprintf("telemetry is degraded on this host; unobservable: %v", cov.Unobservable))
 		// A kind can stay observable and still lose entry points: with the
@@ -775,6 +778,9 @@ func (d *Daemon) status() *ipc.StatusResponse {
 		Dispatch:          d.dispatch.Stats(),
 		Containment:       d.groups.Capabilities(),
 		Enforcer:          d.enforcer.Capabilities(),
+
+		PolicyVersion:      d.policyVersion,
+		WeakenedSafeguards: policy.Weakened(context.Background(), d.policy, d.cfg.Policy.DefaultMode),
 	}
 }
 

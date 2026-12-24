@@ -22,6 +22,7 @@ import (
 	"github.com/stringNameMahin/ALLSEER/internal/intent"
 	"github.com/stringNameMahin/ALLSEER/internal/ipc"
 	"github.com/stringNameMahin/ALLSEER/internal/pipeline"
+	"github.com/stringNameMahin/ALLSEER/internal/policy"
 	"github.com/stringNameMahin/ALLSEER/internal/session"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry"
 	"github.com/stringNameMahin/ALLSEER/internal/validator"
@@ -95,7 +96,9 @@ type Options struct {
 	Groups    Groups
 	Host      Host
 	Policy    pipeline.PolicyEngine
-	Risk      pipeline.RiskEngine
+	// PolicyVersion identifies the loaded rules in the audit log.
+	PolicyVersion string
+	Risk          pipeline.RiskEngine
 	// Audit receives every decision and session record. Required: a daemon
 	// does not govern without an audit trail.
 	Audit AuditTrail
@@ -145,16 +148,20 @@ type sessionInfo struct {
 
 // Daemon is the governance runtime.
 type Daemon struct {
-	cfg       *config.Config
-	tel       Telemetry
-	groups    Groups
-	host      Host
-	audit     AuditTrail
-	log       *slog.Logger
-	now       func() time.Time
-	settle    time.Duration
-	orphan    time.Duration
-	version   string
+	cfg     *config.Config
+	tel     Telemetry
+	groups  Groups
+	host    Host
+	audit   AuditTrail
+	log     *slog.Logger
+	now     func() time.Time
+	settle  time.Duration
+	orphan  time.Duration
+	version string
+
+	policy        policy.Evaluator
+	policyVersion string
+
 	resolvers []string
 
 	analyzer  intent.Analyzer
@@ -277,6 +284,9 @@ func New(o Options) (*Daemon, error) {
 		orphan:    orphan,
 		version:   o.Version,
 		resolvers: o.Resolvers,
+
+		policy:        o.Policy,
+		policyVersion: o.PolicyVersion,
 
 		prober:          o.Prober,
 		selfTestTimeout: selfTestTimeout,

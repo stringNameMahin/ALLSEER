@@ -3,6 +3,7 @@ package policy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -138,6 +139,7 @@ func parseRuleSet(data []byte, source string) (*RuleSet, error) {
 	if _, err := compile(rs.Rules, rs.DefaultAction); err != nil {
 		return nil, fmt.Errorf("%w (in %s)", err, source)
 	}
+	rs.Digest = fmt.Sprintf("%x", sha256.Sum256(data))
 
 	return &rs, nil
 }

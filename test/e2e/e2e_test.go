@@ -590,6 +590,13 @@ func TestNoUnobservedLaunchWindow(t *testing.T) {
 		t.Fatalf("shim exit %d\n%s", code, r.stderr.String())
 	}
 	ds := d.decisions(t, sid)
+	// The launcher is moved into the session before it becomes the agent, and
+	// its Go runtime reads its own cgroup file whenever it gets to run. Seeing
+	// that is seeing more than the agent, not less.
+	own := fmt.Sprintf("%q", fmt.Sprintf("/proc/%d/cgroup", records[decision.SessionStart](t, d, decision.RecordSessionStart, sid)[0].RootPID))
+	for len(ds) > 0 && strings.HasPrefix(target(ds[0]), "fs.read") && strings.Contains(target(ds[0]), own) {
+		ds = ds[1:]
+	}
 	if len(ds) == 0 || !strings.HasPrefix(target(ds[0]), "process.exec") || !strings.Contains(target(ds[0]), agent) {
 		got := ""
 		if len(ds) > 0 {

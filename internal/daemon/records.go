@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 
+	"github.com/stringNameMahin/ALLSEER/internal/policy"
 	"github.com/stringNameMahin/ALLSEER/internal/session"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
@@ -22,6 +23,9 @@ func (d *Daemon) sessionStart(s *session.Session, ownerUID uint32, cgroupID uint
 		Envelope:      s.Envelope,
 		Coverage:      coverageRecord(d.tel.Coverage()),
 		DaemonVersion: d.version,
+		PolicyVersion: d.policyVersion,
+
+		WeakenedSafeguards: policy.Weakened(context.Background(), d.policy, s.Mode),
 	}
 }
 
