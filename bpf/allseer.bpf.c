@@ -194,6 +194,22 @@ struct {
 	__type(value, struct allseer_dir_buf);
 } dir_walk SEC(".maps");
 
+/* Per-CPU target for the kernel's name of a file an openat is opening. Only
+ * file_open uses it, and the kernel never runs two copies of one program on a
+ * CPU at once, so the slot cannot be shared mid-run. bpf_d_path writes from the
+ * end of its buffer and leaves it undefined on failure, which is why it does
+ * not write into the scratch entry directly. */
+struct allseer_kpath_buf {
+	char b[ALLSEER_PATH_MAX];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct allseer_kpath_buf);
+} kpath_buf SEC(".maps");
+
 /* The half-built connect events, held between one thread's sys_enter_connect
  * and its sys_exit_connect.
  *
@@ -1319,9 +1335,34 @@ int BPF_PROG(openat_exit, int dfd, const char *filename, struct open_how *how, l
  * there is nothing to pass it. A denied or absent path is therefore still the
  * openat pair's to report, which is the other half of why both exist.
  */
+/* Puts the kernel's name for the file being opened into an openat's scratch
+ * entry, unless it already has one. On any failure the caller's string stays,
+ * with its flags, and user space treats it as it always has. */
+static __always_inline void name_the_open(struct file *file, struct allseer_open_scratch *s)
+{
+	struct allseer_kpath_buf *buf;
+	__u32 zero = 0;
+	long n;
+
+	if (s->path_flags & ALLSEER_PATH_KERNEL)
+		return;
+	buf = bpf_map_lookup_elem(&kpath_buf, &zero);
+	if (!buf)
+		return;
+	n = bpf_d_path((struct path *)&file->f_path, buf->b, sizeof(buf->b));
+	if (n <= 0 || n > ALLSEER_PATH_MAX)
+		return;
+	bpf_probe_read_kernel(s->path, n, buf->b);
+	s->path_flags &= ~(ALLSEER_PATH_TRUNCATED | ALLSEER_PATH_UNREADABLE | ALLSEER_PATH_LATE);
+	s->path_flags |= ALLSEER_PATH_INFO | ALLSEER_PATH_KERNEL;
+	/* Nothing left for openat_exit to read again from user memory. */
+	s->path_ptr = 0;
+}
+
 SEC("fentry/security_file_open")
 int BPF_PROG(file_open, struct file *file)
 {
+	struct allseer_open_scratch *s;
 	struct allseer_event *e;
 	allseer_cgroup_id_t cgroup_id;
 	allseer_syscall_key_t key;
@@ -1338,16 +1379,34 @@ int BPF_PROG(file_open, struct file *file)
 
 	/* One open, one record. A scratch entry for this thread means an openat is
 	 * in flight around this hook, and openat_exit will report it with the
-	 * return value, the dirfd and the base directory this hook has none of. So
-	 * the pair keeps the opens it can complete and this program takes the rest,
-	 * which is what makes it additive rather than a second opinion.
+	 * return value this hook does not have. So the pair keeps the opens it can
+	 * complete and this program takes the rest.
+	 *
+	 * What this hook adds to the pair's record is the name. The pair only has
+	 * the string the caller passed, and user space has to walk it again after
+	 * the syscall, by which time a swapped symlink can make a credential read
+	 * resolve to a harmless path. So the kernel's own name for the file it is
+	 * opening goes into the scratch entry, and openat_exit reports that instead.
+	 * The first name wins: a stacked filesystem opens its backing file through
+	 * this hook again, inside the same openat, and that name is not the one
+	 * the caller opened.
+	 *
+	 * A stale entry, left by a thread that died inside openat and whose ID was
+	 * reused, is deleted and this open is reported here as if no pair ran.
 	 *
 	 * The consequence of attaching this program without the openat pair is the
 	 * useful one: no scratch entries exist, so openat opens arrive here too,
 	 * reported by the kernel's own path and without an outcome. */
 	key = bpf_get_current_pid_tgid();
-	if (bpf_map_lookup_elem(&openat_scratch, &key))
-		return 0;
+	task = (struct task_struct *)bpf_get_current_task();
+	s = bpf_map_lookup_elem(&openat_scratch, &key);
+	if (s) {
+		if (BPF_CORE_READ(task, start_boottime) == s->task_start_time) {
+			name_the_open(file, s);
+			return 0;
+		}
+		bpf_map_delete_elem(&openat_scratch, &key);
+	}
 
 	/* An exec is not a read, and reporting it as one would be worse than
 	 * noise. The kernel opens the program it is about to run through this same
@@ -1385,7 +1444,6 @@ int BPF_PROG(file_open, struct file *file)
 
 	pid_tgid = key;
 	uid_gid = bpf_get_current_uid_gid();
-	task = (struct task_struct *)bpf_get_current_task();
 
 	/* Identity as the openat pair reports it, field for field and in the same
 	 * units, so a record from this program and one from that pair describe the

@@ -43,6 +43,12 @@ import (
 //     nothing, and its late name is treated like an entry-time one: both are
 //     user-memory reads that a racing thread could falsify.
 //
+// A successful open normally carries the kernel's own name for
+// the file (KernelPath), which security_file_open writes into the openat's
+// record, and none of the walking below happens for it. The walk is the
+// fallback for opens the kernel could not name: a host where that hook is not
+// attached, a name longer than the path buffer, an O_PATH open.
+//
 // What remains: symlinks are still read after the syscall, so a failed open
 // through a symlink that is swapped before enrichment reports the new target;
 // and absolute paths are resolved in the daemon's mount namespace, not a chroot
@@ -122,14 +128,9 @@ func (p *PathEnricher) Enrich(_ context.Context, e *event.Event) error {
 		if opened && !finalNameIsExact(f.Flags, w, e.Process.PID) {
 			return fmt.Errorf("%w: %q no longer exists; the path changed after the open", ErrUnresolvable, full)
 		}
-	} else if opened && f.Inode != 0 {
-		ino, err := p.inode(w.path)
-		if err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrUnresolvable, w.path, err)
-		}
-		if ino != f.Inode {
-			return fmt.Errorf("%w: %s is inode %d but the open returned inode %d; the path changed after the open",
-				ErrUnresolvable, w.path, ino, f.Inode)
+	} else if opened {
+		if err := p.confirm(w.path, f); err != nil {
+			return err
 		}
 	}
 	f.ResolvedPath = w.resolved()
@@ -171,40 +172,57 @@ func (p *PathEnricher) enrichLate(e *event.Event, full string) error {
 	if len(w.missing) > 0 {
 		return fmt.Errorf("%w: %q was read after the syscall and no longer exists", ErrUnresolvable, full)
 	}
-	ino, err := p.inode(w.path)
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrUnresolvable, w.path, err)
-	}
-	if ino != f.Inode {
-		return fmt.Errorf("%w: %q was read after the syscall and names inode %d, not the opened inode %d",
-			ErrUnresolvable, full, ino, f.Inode)
+	if err := p.confirm(w.path, f); err != nil {
+		return err
 	}
 	f.ResolvedPath = w.path
 	return nil
 }
 
-func (p *PathEnricher) inode(path string) (uint64, error) { return inodeOf(p.host(path)) }
+// confirm checks that path still names the file a successful open returned:
+// the same inode on the same device. An open that reported no inode cannot be
+// confirmed, and an inode number alone can be matched by a file created on
+// another filesystem, which is why the device counts too.
+func (p *PathEnricher) confirm(path string, f *event.FilePayload) error {
+	if f.Inode == 0 {
+		return fmt.Errorf("%w: %s: the open reported no inode to confirm the path with", ErrUnresolvable, path)
+	}
+	ino, dev, err := identityOf(p.host(path))
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrUnresolvable, path, err)
+	}
+	if ino != f.Inode {
+		return fmt.Errorf("%w: %s is inode %d but the open returned inode %d; the path changed after the open",
+			ErrUnresolvable, path, ino, f.Inode)
+	}
+	if f.Device != 0 && !sameDevice(dev, f.Device) {
+		return fmt.Errorf("%w: %s is on device %#x but the open returned device %#x; the path changed after the open",
+			ErrUnresolvable, path, dev, f.Device)
+	}
+	return nil
+}
 
 // procLinks are /proc/<pid> entries that are or contain magic links, which
 // resolve somewhere else entirely and so cannot be named lexically.
 var procLinks = map[string]bool{"root": true, "cwd": true, "exe": true, "fd": true, "task": true, "ns": true, "map_files": true}
 
-// finalNameIsExact reports whether a successful open whose last component no
-// longer exists still named exactly that component when it ran:
-//
-//   - O_NOFOLLOW or O_CREAT|O_EXCL made the kernel refuse a symlink there, and
-//     every earlier component still exists;
-//   - /proc/<pid>/<entry> of the actor itself, which procfs resolved to the
-//     actor and which disappeared when it exited, unless the entry is a magic
-//     link.
+// noFinalSymlink reports whether the open's flags made the kernel refuse a
+// symlink as the last component.
 func noFinalSymlink(flags int32) bool {
 	return flags&oNofollow != 0 || flags&(oCreat|oExcl) == oCreat|oExcl
 }
 
-func finalNameIsExact(flags int32, w walkResult, pid int32) bool {
-	if len(w.missing) == 1 && noFinalSymlink(flags) {
-		return true
-	}
+// finalNameIsExact reports whether a successful open whose last component no
+// longer exists still named exactly that component when it ran. Only
+// /proc/<pid>/<entry> of the actor itself qualifies: procfs resolved it to the
+// actor and it disappeared when the actor exited, unless the entry is a magic
+// link.
+//
+// O_NOFOLLOW and O_CREAT|O_EXCL do not qualify here. They stop the kernel
+// following a symlink as the last component only; the directories before it
+// were followed, and one of them can have been swapped after the open. The
+// single name in a directory the kernel captured is handled before the walk.
+func finalNameIsExact(_ int32, w walkResult, pid int32) bool {
 	if pid <= 0 {
 		return false
 	}
@@ -292,9 +310,10 @@ func (p *PathEnricher) walk(path string, pid, tid int32) (walkResult, error) {
 			return walkResult{}, fmt.Errorf("%w: readlink %s: %v", ErrUnresolvable, next, err)
 		}
 		if !filepath.IsAbs(target) {
-			if strings.Contains(target, ":[") {
+			if strings.Contains(target, ":[") && strings.HasPrefix(next, "/proc/") {
 				// A /proc fd link to a socket, pipe or anon inode. The proc path
-				// is the most specific name there is.
+				// is the most specific name there is. Anywhere else such a
+				// target is an ordinary relative symlink and is followed.
 				resolved = next
 				continue
 			}

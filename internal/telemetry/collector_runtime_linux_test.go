@@ -158,11 +158,14 @@ collect:
 			}
 		}
 	}
-	t.Logf("%d events for the session; relative opens resolved %d, unresolved %d", len(evs), relCorrect, relMissed)
-	// ABI v3 captures the directory in the kernel, so a short-lived process's
-	// relative opens resolve.
-	if relMissed != 0 || relCorrect != 2 {
-		t.Errorf("relative opens: %d resolved, %d unresolved; want 2 and 0", relCorrect, relMissed)
+	t.Logf("%d events for the session; relative names resolved %d, unresolved %d", len(evs), relCorrect, relMissed)
+	// A successful open carries the kernel's name for the file it opened, so
+	// the relative opens arrive as the file and the link's target, resolved.
+	// A relative name that is still relative must resolve from the directory
+	// the kernel captured, or not at all.
+	if relMissed != 0 || !resolved[rel] || !resolved[target] {
+		t.Errorf("relative opens: rel.txt resolved %v, link resolved %v, %d unresolved; want both and none",
+			resolved[rel], resolved[target], relMissed)
 	}
 
 	if catExec != 2 {

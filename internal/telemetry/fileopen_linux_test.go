@@ -381,9 +381,58 @@ func TestRuntimeOpenatIsReportedOnceWithBothAttached(t *testing.T) {
 		t.Fatalf("got %d records for one openat, want 1", len(found))
 	}
 	e := found[0]
-	// The pair's record, not the hook's: it carries the return value.
-	if e.File.KernelPath || e.Result.OutcomeUnobserved || !e.Result.Succeeded {
+	// The pair's record, not the hook's: it carries the return value. The hook
+	// gave it the kernel's name for the file.
+	if e.Result.OutcomeUnobserved || !e.Result.Succeeded {
 		t.Errorf("the surviving record is not the openat pair's: file %+v result %+v", e.File, e.Result)
+	}
+	if !e.File.KernelPath || e.File.PathLate || e.File.Truncated {
+		t.Errorf("the pair's record does not carry the kernel's name: %+v", e.File)
+	}
+}
+
+// A swapped directory symlink must not rename a read. The agent opens
+// l/key with O_NOFOLLOW while l points at a secret directory, then points l
+// somewhere harmless before user space looks. A walk of the caller's string
+// after the syscall would report the harmless name; the record carries the
+// kernel's name for the file it opened instead.
+func TestRuntimeOpenThroughASwappedSymlinkKeepsTheOpenedName(t *testing.T) {
+	dir := realDir(t)
+	secret := filepath.Join(dir, "secret")
+	empty := filepath.Join(dir, "empty")
+	for _, d := range []string{secret, empty} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := filepath.Join(secret, "key")
+	if err := os.WriteFile(key, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "l")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+
+	l, records := loadAndAttachPrograms(t, ProgOpenatEnter, ProgOpenatExit, ProgFileOpen)
+	trackThisCgroup(t, l)
+	thread := newLockedThread(t)
+	if ret := thread.openAt(fdcwd(), filepath.Join(link, "key"), syscall.O_RDONLY|syscall.O_NOFOLLOW, 0); ret < 0 {
+		t.Fatalf("openat: %d", ret)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(empty, link); err != nil {
+		t.Fatal(err)
+	}
+
+	e := one(t, records, key)
+	if !e.File.KernelPath || !e.Result.Succeeded || e.Result.OutcomeUnobserved {
+		t.Fatalf("record = %+v %+v, want the pair's outcome with the kernel's name", e.File, e.Result)
+	}
+	if err := (&PathEnricher{}).Enrich(context.Background(), e); err != nil || e.File.ResolvedPath != key {
+		t.Errorf("ResolvedPath = %q, %v; want %q", e.File.ResolvedPath, err, key)
 	}
 }
 

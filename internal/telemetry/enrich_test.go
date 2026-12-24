@@ -432,3 +432,90 @@ func TestKernelPathIsTakenAsResolved(t *testing.T) {
 		}
 	}
 }
+
+// O_NOFOLLOW only stops the kernel following a symlink as the last component.
+// The agent opens /work/keys/id_rsa with it while keys points at ~/.ssh, then
+// points keys at /work/src before enrichment. The walk now finds the name
+// missing under /work/src, and that must not count as exact.
+func TestNofollowThroughASwappedDirectoryIsNotExact(t *testing.T) {
+	root := tree(t)
+	secret := inodeAt(t, filepath.Join(root, "home/u/.ssh/id_rsa"))
+	link := filepath.Join(root, "work/keys")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/work/src", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range []int32{int32(oNofollow), oCreat | oExcl | 1} {
+		e := openEvent("/work/keys/id_rsa", 1, 3, true)
+		e.File.Flags = flags
+		e.File.Inode = secret
+		if err := (&PathEnricher{HostRoot: root}).Enrich(context.Background(), e); !errors.Is(err, ErrUnresolvable) || e.File.ResolvedPath != "" {
+			t.Fatalf("flags %#x: ResolvedPath = %q, err = %v; want unresolved", flags, e.File.ResolvedPath, err)
+		}
+	}
+}
+
+// A symlink whose target merely contains ":[" is not a /proc fd link. It is
+// followed, so it cannot record a credential read under the link's own name.
+func TestColonBracketTargetOutsideProcIsFollowed(t *testing.T) {
+	root := tree(t)
+	if err := os.Mkdir(filepath.Join(root, "work/x:[1]"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x:[1]/../../home/u/.ssh/id_rsa", filepath.Join(root, "work/sock")); err != nil {
+		t.Fatal(err)
+	}
+	e := openEvent("/work/sock", 1, 3, true)
+	e.File.Inode = inodeAt(t, filepath.Join(root, "home/u/.ssh/id_rsa"))
+	if err := (&PathEnricher{HostRoot: root}).Enrich(context.Background(), e); err != nil || e.File.ResolvedPath != "/home/u/.ssh/id_rsa" {
+		t.Fatalf("ResolvedPath = %q, err = %v; want /home/u/.ssh/id_rsa", e.File.ResolvedPath, err)
+	}
+}
+
+// A successful open that reported no inode, or an inode on another device,
+// cannot confirm the walked path.
+func TestOpenedFileMustMatchInodeAndDevice(t *testing.T) {
+	root := tree(t)
+	file := filepath.Join(root, "work/src/main.go")
+	ino, dev, err := identityOf(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &PathEnricher{HostRoot: root}
+
+	e := openEvent("/work/src/main.go", 1, 3, true)
+	if err := p.Enrich(context.Background(), e); !errors.Is(err, ErrUnresolvable) {
+		t.Fatalf("no inode: ResolvedPath = %q, err = %v; want unresolved", e.File.ResolvedPath, err)
+	}
+
+	kdev := func(major, minor uint64) uint64 { return major<<20 | minor }
+	statMajor := ((dev >> 8) & 0xfff) | ((dev >> 32) &^ 0xfff)
+	statMinor := (dev & 0xff) | ((dev >> 12) &^ 0xff)
+
+	e = openEvent("/work/src/main.go", 1, 3, true)
+	e.File.Inode, e.File.Device = ino, kdev(statMajor, statMinor)
+	if err := p.Enrich(context.Background(), e); err != nil || e.File.ResolvedPath != "/work/src/main.go" {
+		t.Fatalf("same inode and device: ResolvedPath = %q, err = %v", e.File.ResolvedPath, err)
+	}
+
+	e = openEvent("/work/src/main.go", 1, 3, true)
+	e.File.Inode, e.File.Device = ino, kdev(statMajor, statMinor+1)
+	if err := p.Enrich(context.Background(), e); !errors.Is(err, ErrUnresolvable) {
+		t.Fatalf("other device: ResolvedPath = %q, err = %v; want unresolved", e.File.ResolvedPath, err)
+	}
+}
+
+func TestSameDeviceDecodesBothEncodings(t *testing.T) {
+	cases := []struct{ major, minor uint64 }{{0, 0}, {8, 1}, {259, 3}, {0, 70}, {253, 300}, {4095, 1048575}}
+	for _, c := range cases {
+		stat := (c.minor & 0xff) | (c.major&0xfff)<<8 | (c.minor&^0xff)<<12 | (c.major&^0xfff)<<32
+		if !sameDevice(stat, c.major<<20|c.minor) {
+			t.Errorf("%d:%d: stat %#x does not match kernel %#x", c.major, c.minor, stat, c.major<<20|c.minor)
+		}
+		if sameDevice(stat, c.major<<20|(c.minor+1)&0xfffff) {
+			t.Errorf("%d:%d matched a different minor", c.major, c.minor)
+		}
+	}
+}
