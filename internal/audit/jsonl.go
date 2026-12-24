@@ -84,6 +84,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/stringNameMahin/ALLSEER/internal/config"
@@ -176,9 +178,19 @@ type JSONLSink struct {
 	limit    int64
 	onRotErr func(error)
 
+	// torn means the file ends in part of a record, so the next one starts
+	// with a newline and only the broken line is lost.
+	torn bool
+
+	// evidence is a second log of what matters most, which nothing routine
+	// can rotate away. kept counts its decisions per live session.
+	evidence *JSONLSink
+	kept     map[string]int
+
 	written   uint64
 	records   uint64
 	filtered  uint64
+	skipped   uint64
 	errors    uint64
 	rotations uint64
 	rotateErr uint64
@@ -202,6 +214,10 @@ type Stats struct {
 	// rather than forgotten, so "the log is short" can be told apart from "the
 	// session was quiet".
 	Filtered uint64 `json:"filtered"`
+
+	// EvidenceSkipped is the number of decisions left out of the evidence log
+	// because their session had filled its share. The main log has them.
+	EvidenceSkipped uint64 `json:"evidence_skipped,omitempty"`
 
 	// Errors is the number of Emit and Flush calls that failed.
 	Errors uint64 `json:"errors"`
@@ -231,6 +247,31 @@ func Open(cfg config.AuditConfig) (*JSONLSink, error) {
 			ErrUnsupportedFormat, cfg.Format, FormatJSONL)
 	}
 
+	s, err := openFile(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := os.Stat(cfg.Path); err != nil || !fi.Mode().IsRegular() {
+		return s, nil // a device or a pipe: nothing rotates it
+	}
+	kept := cfg
+	kept.Path = EvidencePath(cfg.Path)
+	if s.evidence, err = openFile(kept); err != nil {
+		_ = s.w.Close()
+		return nil, err
+	}
+	s.kept = map[string]int{}
+	return s, nil
+}
+
+// EvidencePath is where the evidence log of an audit log lives:
+// audit.jsonl keeps its evidence in audit.evidence.jsonl beside it.
+func EvidencePath(path string) string {
+	ext := filepath.Ext(path)
+	return strings.TrimSuffix(path, ext) + ".evidence" + ext
+}
+
+func openFile(cfg config.AuditConfig) (*JSONLSink, error) {
 	f, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, FileMode)
 	if err != nil {
 		return nil, fmt.Errorf("audit: opening %s: %w", cfg.Path, err)
@@ -240,11 +281,25 @@ func Open(cfg config.AuditConfig) (*JSONLSink, error) {
 	s.path = cfg.Path
 	if fi, err := f.Stat(); err == nil {
 		s.size = fi.Size()
+		s.torn = fi.Mode().IsRegular() && s.size > 0 && !endsInNewline(cfg.Path, s.size)
 	}
 	s.maxBytes = int64(cfg.MaxSizeMB) << 20
 	s.maxFiles = cfg.MaxFiles
 	s.limit = s.maxBytes
 	return s, nil
+}
+
+// endsInNewline reports whether the log's last record was written whole. A
+// crash or a full disk can leave part of one.
+func endsInNewline(path string, size int64) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	last := make([]byte, 1)
+	_, err = f.ReadAt(last, size-1)
+	return err == nil && last[0] == '\n'
 }
 
 // OnRotationError sets a function told about each rotation that failed, so a
@@ -253,6 +308,9 @@ func (s *JSONLSink) OnRotationError(fn func(error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onRotErr = fn
+	if s.evidence != nil {
+		s.evidence.onRotErr = fn
+	}
 }
 
 // newSink wires a sink over an already-open destination.
@@ -296,7 +354,31 @@ func (s *JSONLSink) Emit(_ context.Context, d decision.Decision) error {
 		return err
 	}
 	s.written++
+	if s.evidence == nil || !serious(d) {
+		return nil
+	}
+	if s.kept[d.SessionID] >= evidencePerSession {
+		s.skipped++
+		return nil
+	}
+	s.kept[d.SessionID]++
+	if err := s.evidence.write(d, "evidence of decision "+d.ID); err != nil {
+		s.errors++
+		return err
+	}
 	return nil
+}
+
+// evidencePerSession bounds what one session can put in the evidence log, so
+// it cannot rotate out another's by being caught often enough. What is kept is
+// the start, which is what shows an agent turning.
+const evidencePerSession = 2000
+
+// serious reports whether a decision is one the agent was stopped or
+// questioned over, or would have been outside monitor mode.
+func serious(d decision.Decision) bool {
+	return d.Action == ece.ActionBlock || d.Action == ece.ActionRequestApproval ||
+		d.Verdict == decision.VerdictExplicitlyDenied
 }
 
 // EmitRecord appends one session-level record as one line.
@@ -316,12 +398,26 @@ func (s *JSONLSink) EmitRecord(_ context.Context, r decision.Record) error {
 		return err
 	}
 	s.records++
+	// A refused control call can be repeated at will and starts nothing.
+	if s.evidence == nil || r.RecordKind() == decision.RecordControlRefused {
+		return nil
+	}
+	if end, ok := r.(decision.SessionEnd); ok {
+		delete(s.kept, end.SessionID)
+	}
+	if err := s.evidence.write(r, "evidence of a "+string(r.RecordKind())+" record"); err != nil {
+		s.errors++
+		return err
+	}
 	return nil
 }
 
 // write encodes v and appends it as one line. Caller holds mu.
 func (s *JSONLSink) write(v any, what string) error {
 	s.buf.Reset()
+	if s.torn {
+		s.buf.WriteByte('\n')
+	}
 	// Encode appends the trailing newline itself, which is the whole line
 	// discipline. Serialization goes to the scratch buffer rather than straight
 	// to the file so that a record reaches the file in one write: with O_APPEND
@@ -345,20 +441,24 @@ func (s *JSONLSink) write(v any, what string) error {
 		} else {
 			s.rotations++
 			s.limit = s.maxBytes
+			if s.torn {
+				s.torn = false
+				s.buf.Next(1)
+			}
 		}
 	}
 
 	n, err := s.w.Write(s.buf.Bytes())
 	s.size += int64(n)
 	if err != nil {
-		// A short or failed write may already have put a partial line on disk,
-		// and there is no unwriting it. Reported rather than repaired: a reader
-		// of a JSONL log can see a malformed final line, and a writer that
-		// tried to patch over its own failure would produce a log that looks
-		// intact and is not.
+		// A short or failed write may already have put a partial line on disk.
+		// It stays, as the evidence that a record was lost, and the next one
+		// starts on a line of its own.
+		s.torn = s.torn || n > 0
 		s.errors++
 		return fmt.Errorf("audit: writing %s: %w", what, err)
 	}
+	s.torn = false
 
 	if s.syncWrites {
 		if err := s.w.Sync(); err != nil {
@@ -386,9 +486,14 @@ func (s *JSONLSink) Flush(_ context.Context) error {
 	if s.closed {
 		return ErrClosed
 	}
-	if err := s.w.Sync(); err != nil {
-		s.errors++
-		return fmt.Errorf("audit: flushing %s: %w", s.path, err)
+	for _, l := range []*JSONLSink{s, s.evidence} {
+		if l == nil {
+			continue
+		}
+		if err := l.w.Sync(); err != nil {
+			s.errors++
+			return fmt.Errorf("audit: flushing %s: %w", l.path, err)
+		}
 	}
 	return nil
 }
@@ -411,6 +516,9 @@ func (s *JSONLSink) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.evidence != nil {
+		defer func() { _ = s.evidence.Close() }()
+	}
 
 	syncErr := s.w.Sync()
 	closeErr := s.w.Close()
@@ -429,20 +537,47 @@ func (s *JSONLSink) Close() error {
 func (s *JSONLSink) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Stats{Written: s.written, Records: s.records, Filtered: s.filtered, Errors: s.errors,
-		Rotations: s.rotations, RotationFailures: s.rotateErr}
+	st := Stats{Written: s.written, Records: s.records, Filtered: s.filtered, Errors: s.errors,
+		EvidenceSkipped: s.skipped, Rotations: s.rotations, RotationFailures: s.rotateErr}
+	if s.evidence != nil {
+		st.Rotations += s.evidence.rotations
+		st.RotationFailures += s.evidence.rotateErr
+	}
+	return st
 }
 
 // rotate moves the current file to path.1, after shifting path.1 and up one
 // place, and starts a new file. With maxFiles set, every rotated file from
 // path.maxFiles up is deleted first. Caller holds mu.
 //
-// The new file is opened before the old descriptor is closed, so a failure at
-// any step leaves the sink writing to a file it already had.
+// The new file is made under another name and put in place last. A failure at
+// any step leaves the sink writing to the live path, where the next rotation
+// finds it.
 func (s *JSONLSink) rotate() error {
 	if err := s.w.Sync(); err != nil {
 		return err
 	}
+	next := s.path + ".new"
+	if err := os.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(next, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, FileMode)
+	if err != nil {
+		return err
+	}
+	if err := s.shift(next); err != nil {
+		_ = f.Close()
+		_ = os.Remove(next)
+		return err
+	}
+	_ = s.w.Close()
+	s.w = f
+	s.size = 0
+	return nil
+}
+
+// shift moves every file up one place and next to the live path.
+func (s *JSONLSink) shift(next string) error {
 	last := s.maxFiles
 	if last == 0 {
 		for last = 1; exists(rotatedName(s.path, last)); last++ {
@@ -464,13 +599,9 @@ func (s *JSONLSink) rotate() error {
 	if err := os.Rename(s.path, rotatedName(s.path, 1)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, FileMode)
-	if err != nil {
-		return err
+	if err := os.Rename(next, s.path); err != nil {
+		return errors.Join(err, os.Rename(rotatedName(s.path, 1), s.path))
 	}
-	_ = s.w.Close()
-	s.w = f
-	s.size = 0
 	return nil
 }
 
@@ -493,17 +624,13 @@ func exists(path string) bool {
 // indeterminate decision from a stage failure, is recorded whatever this
 // setting says.
 //
-// The default is false — configs/allseerd.example.yaml sets record_all_events
-// to false and calls the alternative expensive — so the shipped posture is
-// violations only, and replay-based development turns it on.
+// The default is true: the log shows what an agent did, not only what it was
+// caught doing. The evidence log is what keeps that from costing the findings.
 func routine(d decision.Decision) bool {
 	return d.Verdict == decision.VerdictWithinEnvelope && d.Action == ece.ActionAllow
 }
 
-// TODO(audit): rotation and retention, per config.AuditConfig.MaxSizeMB and
-// RetentionDays. Deliberately not here: both are daemon lifecycle concerns (M7)
-// and rotation in particular has to agree with whatever the tamper-evidence
-// decision turns out to be, since a rotated file is a chain boundary.
+// TODO(audit): retention by age, per config.AuditConfig.RetentionDays.
 // TODO(audit): the "cbor" format config.AuditConfig names. Refused at Open
 // rather than stubbed, so the gap is loud.
 // TODO(audit): hash chaining for tamper evidence, which TODO(decision) in

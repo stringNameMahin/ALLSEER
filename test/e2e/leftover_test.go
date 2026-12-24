@@ -89,8 +89,8 @@ func TestLeftoversAreFrozenAfterADaemonCrash(t *testing.T) {
 	// as leftovers. It must not start.
 	third := exec.Command(filepath.Join(e.bin, "allseerd"), "--socket", filepath.Join(e.dir, "third.sock"),
 		"--object", e.object, "--cgroup-base", e.cgroups, "--audit", filepath.Join(e.dir, "third.jsonl"),
-		"--rules", filepath.Join(e.repo, "configs/rules.default.yaml"),
-		"--sensitivity", filepath.Join(e.repo, "configs/sensitivity.default.yaml"))
+		"--rules", e.rules,
+		"--sensitivity", e.sensitivity)
 	out, err := third.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "another daemon is governing this cgroup base") {
 		t.Fatalf("a second daemon on a base in use = %v:\n%s", err, filterLibbpf(string(out)))

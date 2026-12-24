@@ -29,6 +29,7 @@ import (
 	"github.com/stringNameMahin/ALLSEER/internal/risk"
 	"github.com/stringNameMahin/ALLSEER/internal/sdnotify"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry"
+	"github.com/stringNameMahin/ALLSEER/internal/trust"
 )
 
 // report logs configuration issues at the severity they carry.
@@ -61,6 +62,7 @@ func run(args []string) int {
 		mode        = fs.String("mode", "", "Override policy.default_mode")
 		cgroupBase  = fs.String("cgroup-base", "", "Directory session cgroups are created in")
 		check       = fs.Bool("check", false, "Validate configuration and exit")
+		untrusted   = fs.Bool("allow-untrusted-files", false, "Development only: run with rules, configuration or a BPF object that others can change")
 		freeze      = fs.Bool("freeze-leftovers", false, "Freeze the agents a dead daemon left running, and exit")
 		version     = fs.Bool("version", false, "Print version and exit")
 	)
@@ -95,7 +97,7 @@ func run(args []string) int {
 	if *mode != "" {
 		cfg.Policy.DefaultMode = policy.Mode(*mode)
 	}
-	issues := config.Validate(cfg)
+	issues := append(config.Validate(cfg), untrustedFiles(cfg, *cfgPath, *untrusted)...)
 	if fatal := len(config.Fatal(issues)) > 0; fatal || *check {
 		report(log, issues)
 		if fatal {
@@ -277,6 +279,32 @@ func freezeLeftovers(log *slog.Logger, base string) int {
 		return 1
 	}
 	return 0
+}
+
+// untrustedFiles names every file the daemon acts on that somebody other than
+// root can change. Nothing is checked for another user, who can only be
+// validating a configuration.
+func untrustedFiles(cfg *config.Config, cfgPath string, allow bool) []config.Issue {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	var out []config.Issue
+	for _, f := range []struct{ field, path string }{
+		{"--config", cfgPath},
+		{"telemetry.object_path", cfg.Telemetry.ObjectPath},
+		{"policy.rule_set_path", cfg.Policy.RuleSetPath},
+		{"risk.sensitivity_path", cfg.Risk.SensitivityPath},
+		{"audit.path", cfg.Audit.Path},
+	} {
+		if f.path == "" {
+			continue
+		}
+		if err := trust.Check(f.path); errors.Is(err, trust.ErrUntrusted) {
+			out = append(out, config.Issue{Field: f.field, Fatal: !allow,
+				Message: err.Error() + "; an agent running as that user could switch governance off"})
+		}
+	}
+	return out
 }
 
 func override(dst *string, v string) {

@@ -719,6 +719,7 @@ type countingFile struct {
 	syncs  int
 	closes int
 
+	short    int // bytes a failing write still puts down
 	writeErr error
 	syncErr  error
 	closeErr error
@@ -727,7 +728,8 @@ type countingFile struct {
 func (f *countingFile) Write(p []byte) (int, error) {
 	f.writes++
 	if f.writeErr != nil {
-		return 0, f.writeErr
+		n, _ := f.buf.Write(p[:min(f.short, len(p))])
+		return n, f.writeErr
 	}
 	return f.buf.Write(p)
 }
@@ -848,6 +850,62 @@ func TestWriteFailureIsReportedAndCounted(t *testing.T) {
 	}
 	if st := s.Stats(); st.Written != 1 {
 		t.Errorf("Stats.Written = %d, want 1", st.Written)
+	}
+	if b := f.buf.Bytes(); len(b) == 0 || b[0] != '{' {
+		t.Errorf("a write that put nothing down left a mark: %.20q", b)
+	}
+}
+
+// A disk that fills up part way through a record costs that record, not the
+// one after it as well.
+func TestARecordAfterATornOneIsWhole(t *testing.T) {
+	f := &countingFile{writeErr: errors.New("disk full"), short: 40}
+	s := newSink(f, config.AuditConfig{RecordAllEvents: true})
+	for range 2 {
+		if err := s.Emit(context.Background(), scored()); err == nil {
+			t.Fatal("Emit succeeded over a failing writer")
+		}
+	}
+	f.writeErr = nil
+	for range 2 {
+		if err := s.Emit(context.Background(), scored()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := strings.Split(strings.TrimSuffix(f.buf.String(), "\n"), "\n")
+	if len(got) != 4 {
+		t.Fatalf("%d lines, want two torn and two whole:\n%s", len(got), f.buf.String())
+	}
+	for i, l := range got {
+		if json.Valid([]byte(l)) != (i >= 2) {
+			t.Errorf("line %d valid %v: %.60s", i, json.Valid([]byte(l)), l)
+		}
+	}
+}
+
+// The same after a crash: the daemon that comes back finds half a record.
+func TestOpeningATornLogStartsANewLine(t *testing.T) {
+	for name, c := range map[string]struct {
+		before string
+		lines  int
+	}{"torn": {`{"record":"decis`, 2}, "whole": {"{}\n", 2}, "empty": {"", 1}} {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		if err := os.WriteFile(path, []byte(c.before), FileMode); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(config.AuditConfig{Path: path, RecordAllEvents: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Emit(context.Background(), scored()); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+		b, _ := os.ReadFile(path)
+		got := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		if len(got) != c.lines || !json.Valid([]byte(got[len(got)-1])) {
+			t.Errorf("%s: %d lines, want %d ending in a whole record:\n%s", name, len(got), c.lines, b)
+		}
 	}
 }
 

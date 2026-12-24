@@ -42,7 +42,7 @@ func startService(t *testing.T, mode string, override map[string]string) *servic
 	body := fmt.Sprintf("daemon:\n  socket_path: %s\naudit:\n  path: %s\ntelemetry:\n  object_path: %s\n"+
 		"policy:\n  default_mode: %s\n  rule_set_path: %s\nrisk:\n  sensitivity_path: %s\n",
 		s.socket, s.audit, e.object, mode,
-		filepath.Join(e.repo, "configs/rules.default.yaml"), filepath.Join(e.repo, "configs/sensitivity.default.yaml"))
+		e.rules, e.sensitivity)
 	if err := os.WriteFile(s.config, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}

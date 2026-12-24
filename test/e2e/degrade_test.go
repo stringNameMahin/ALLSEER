@@ -82,6 +82,27 @@ func TestDaemonRefusesWhenTheKernelRefusesACoreKind(t *testing.T) {
 	}
 }
 
+// Whoever can change what the daemon loads can switch it off, so a file that
+// is not root's alone is refused before anything is loaded.
+func TestDaemonRefusesFilesOthersCanChange(t *testing.T) {
+	need(t)
+	b, err := os.ReadFile(e.object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := filepath.Join(e.dir, fmt.Sprintf("shared-%d.bpf.o", time.Now().UnixNano()))
+	if err := os.WriteFile(obj, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(obj, agentUID, agentUID); err != nil {
+		t.Fatal(err)
+	}
+	log := daemonRefuses(t, obj)
+	if !strings.Contains(log, "telemetry.object_path") || !strings.Contains(log, "can be changed by someone other than root") {
+		t.Errorf("the refusal does not say which file or why:\n%s", log)
+	}
+}
+
 // daemonRefuses runs allseerd in enforce mode on obj, wants it to exit
 // without becoming ready, and returns its log.
 func daemonRefuses(t *testing.T, obj string) string {
@@ -90,8 +111,8 @@ func daemonRefuses(t *testing.T, obj string) string {
 	cmd := exec.Command(filepath.Join(e.bin, "allseerd"),
 		"--socket", socket, "--object", obj, "--mode", "enforce", "--cgroup-base", e.cgroups,
 		"--audit", filepath.Join(e.dir, fmt.Sprintf("refuse-%d.jsonl", time.Now().UnixNano())),
-		"--rules", filepath.Join(e.repo, "configs/rules.default.yaml"),
-		"--sensitivity", filepath.Join(e.repo, "configs/sensitivity.default.yaml"))
+		"--rules", e.rules,
+		"--sensitivity", e.sensitivity)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

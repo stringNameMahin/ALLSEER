@@ -12,6 +12,7 @@ import (
 
 	"github.com/stringNameMahin/ALLSEER/internal/config"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
+	"github.com/stringNameMahin/ALLSEER/pkg/ece"
 )
 
 // openRotating opens a sink that rotates at limit bytes. The configuration is
@@ -189,5 +190,115 @@ func TestRotationFailureKeepsWritingAndIsReported(t *testing.T) {
 	if st.RotationFailures == 0 || st.RotationFailures >= 6 || len(reported) != int(st.RotationFailures) || st.Errors != 0 {
 		t.Fatalf("stats %+v, %d reported, want a few reported failures, fewer than one per record, and no write errors",
 			st, len(reported))
+	}
+}
+
+// An agent that reads a credential and then opens files in a loop pushes the
+// credential read out of a log that keeps a fixed amount.
+func TestRoutineRecordsCannotRotateTheEvidenceOut(t *testing.T) {
+	ctx := context.Background()
+	s, path := openRotating(t, 4000, 2)
+	caught := scored()
+	caught.ID, caught.SessionID, caught.Verdict, caught.Action = "d-caught", "s-1", decision.VerdictExplicitlyDenied, ece.ActionBlock
+	if err := s.EmitRecord(ctx, decision.SessionStart{SessionID: "s-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Emit(ctx, caught); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		if err := s.Emit(ctx, allowed(fmt.Sprintf("d-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.EmitRecord(ctx, decision.ControlRefused{Method: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EmitRecord(ctx, decision.SessionEnd{SessionID: "s-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if main, _ := os.ReadFile(path); strings.Contains(string(main), "d-caught") {
+		t.Fatal("the flood did not rotate the log; this test proves nothing")
+	}
+	b, err := os.ReadFile(EvidencePath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		k, err := decision.KindOf([]byte(l))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, string(k))
+	}
+	if fmt.Sprint(kinds) != "[session_start decision session_end]" || !strings.Contains(string(b), "d-caught") {
+		t.Fatalf("evidence = %v\n%s", kinds, b)
+	}
+}
+
+// One session cannot rotate out another's evidence by being caught often.
+func TestEvidenceIsBoundedPerSession(t *testing.T) {
+	ctx := context.Background()
+	s, path := openRotating(t, 64<<20, 2)
+	s.evidence.maxBytes = 0
+	catch := func(sid string, n int) {
+		t.Helper()
+		d := scored()
+		d.SessionID, d.Action = sid, ece.ActionRequestApproval
+		for range n {
+			if err := s.Emit(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	count := func() int {
+		b, err := os.ReadFile(EvidencePath(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(b), "\n")
+	}
+	catch("noisy", evidencePerSession+50)
+	if n := count(); n != evidencePerSession || s.Stats().EvidenceSkipped != 50 {
+		t.Fatalf("%d records kept, %d skipped", n, s.Stats().EvidenceSkipped)
+	}
+	catch("other", 3)
+	if n := count(); n != evidencePerSession+3 {
+		t.Fatalf("%d records kept, want another session's own share", n)
+	}
+	if err := s.EmitRecord(ctx, decision.SessionEnd{SessionID: "noisy"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.kept) != 1 {
+		t.Errorf("%d sessions counted after one ended", len(s.kept))
+	}
+}
+
+// A rotation that fails half way leaves the live file live, with nothing of
+// its own behind.
+func TestAFailedRotationKeepsTheLiveFile(t *testing.T) {
+	s, path := openRotating(t, 1000, 1)
+	if err := os.MkdirAll(filepath.Join(path+".1", "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	emit(t, s, 0, 8)
+	if st := s.Stats(); st.RotationFailures == 0 {
+		t.Fatal("no rotation failed; this test proves nothing")
+	}
+	if _, err := os.Stat(path + ".new"); err == nil {
+		t.Error("the unused new file was left behind")
+	}
+	if err := os.RemoveAll(path + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Stats().Rotations
+	emit(t, s, 8, 12)
+	if s.Stats().Rotations == before {
+		t.Fatal("rotation did not recover")
+	}
+	ids, _ := readLog(t, path)
+	if len(ids) == 0 || ids[len(ids)-1] != "s-019" || fmt.Sprint(ids) != fmt.Sprint(sequence(20-len(ids), 20)) {
+		t.Fatalf("kept %v, want an unbroken run ending at the newest", ids)
 	}
 }

@@ -39,11 +39,12 @@ import (
 const agentUID = 65534 // nobody
 
 type env struct {
-	dir    string // 0755 scratch reachable by the agent user
-	bin    string
-	object string
-	repo   string
-	skip   string
+	dir                string // 0755 scratch reachable by the agent user
+	bin                string
+	object             string
+	repo               string
+	rules, sensitivity string
+	skip               string
 	// cgroups is this run's own cgroup base, so the suite neither takes nor
 	// trips over the lock of a daemon installed on the host.
 	cgroups string
@@ -104,7 +105,25 @@ func setup() env {
 	_ = os.Chmod(dir, 0o755)
 	out.dir = dir
 	out.cgroups = fmt.Sprintf("/sys/fs/cgroup/allseer-e2e-%d", os.Getpid())
-	out.object = os.Getenv("ALLSEER_E2E_OBJECT")
+	// The daemon refuses files a user can change, which the checkout's are.
+	for _, f := range []struct {
+		dst  *string
+		from string
+	}{
+		{&out.object, os.Getenv("ALLSEER_E2E_OBJECT")},
+		{&out.rules, filepath.Join(out.repo, "configs/rules.default.yaml")},
+		{&out.sensitivity, filepath.Join(out.repo, "configs/sensitivity.default.yaml")},
+	} {
+		*f.dst = filepath.Join(dir, filepath.Base(f.from))
+		b, err := os.ReadFile(f.from)
+		if err == nil {
+			err = os.WriteFile(*f.dst, b, 0o644)
+		}
+		if err != nil {
+			out.skip = err.Error()
+			return out
+		}
+	}
 	// Copy the binaries somewhere the agent user can execute them.
 	out.bin = filepath.Join(dir, "bin")
 	_ = os.Mkdir(out.bin, 0o755)
@@ -188,8 +207,8 @@ func startDaemonFrom(t *testing.T, mode, cfg, socket, object string) *daemon {
 	}
 	args := []string{
 		"--socket", d.socket, "--object", object, "--audit", d.audit, "--cgroup-base", e.cgroups,
-		"--rules", filepath.Join(e.repo, "configs/rules.default.yaml"),
-		"--sensitivity", filepath.Join(e.repo, "configs/sensitivity.default.yaml"),
+		"--rules", e.rules,
+		"--sensitivity", e.sensitivity,
 	}
 	// An empty mode runs the daemon on its built-in default.
 	if mode != "" {
@@ -1099,8 +1118,8 @@ func TestDaemonRefusesToGovernWhenTheOpenProbeIsMissing(t *testing.T) {
 	cmd := exec.Command(filepath.Join(e.bin, "allseerd"),
 		"--config", cfg, "--socket", socket, "--object", e.object, "--mode", "enforce", "--cgroup-base", e.cgroups,
 		"--audit", filepath.Join(e.dir, fmt.Sprintf("refuse-%d.jsonl", time.Now().UnixNano())),
-		"--rules", filepath.Join(e.repo, "configs/rules.default.yaml"),
-		"--sensitivity", filepath.Join(e.repo, "configs/sensitivity.default.yaml"))
+		"--rules", e.rules,
+		"--sensitivity", e.sensitivity)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
