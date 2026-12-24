@@ -40,6 +40,8 @@ import (
 type Match struct {
 	Index int
 	Grant *capability.Grant
+	// Pattern is the path pattern that covered the observation, where one did.
+	Pattern string
 }
 
 // Resolution is the outcome of applying precedence.
@@ -87,10 +89,10 @@ func ResolvePrecedence(grants, denials []Match) Resolution {
 // mostSpecific returns the narrowest entry and an explanation of what decided
 // it. Callers guarantee a non-empty slice.
 func mostSpecific(matches []Match) (*Match, string) {
-	best := pickNarrowest(matches, -1)
 	if len(matches) == 1 {
-		return &matches[best], fmt.Sprintf("entry %d, the only match", matches[best].Index)
+		return &matches[0], fmt.Sprintf("entry %d, the only match", matches[0].Index)
 	}
+	best := pickNarrowest(matches, -1)
 
 	// Explain against the runner-up rather than against whichever entry the
 	// winner last displaced: the reason a human wants is what separated the
@@ -324,11 +326,11 @@ func broadestPathPattern(patterns []string) (pathScore, bool) {
 }
 
 func scorePathPattern(pattern string) (pathScore, bool) {
-	if ValidatePattern(pattern) != nil {
-		return pathScore{}, false
-	}
+	p := parsePattern(pattern)
+	return p.score, p.usable
+}
 
-	segs := segments(normalize(pattern))
+func scoreSegments(segs []string) pathScore {
 	score := pathScore{terminal: 1, segments: len(segs)}
 	for _, seg := range segs {
 		if seg == "**" {
@@ -341,7 +343,7 @@ func scorePathPattern(pattern string) (pathScore, bool) {
 		}
 		score.depth++
 	}
-	return score, true
+	return score
 }
 
 // Host exactness ranks, ordered by how many destinations a pattern can cover.

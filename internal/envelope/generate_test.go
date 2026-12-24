@@ -87,6 +87,9 @@ func TestGeneratedEnvelopeIsAdmissibleAndHonest(t *testing.T) {
 		{capability.KindFileWrite, "/home/dev/proj/.git/hooks/pre-commit", decision.VerdictExplicitlyDenied},
 		{capability.KindFileWrite, "/home/dev/proj/.github/workflows/ci.yml", decision.VerdictExplicitlyDenied},
 		{capability.KindFileWrite, "/etc/hosts", decision.VerdictGrantExceeded},
+		{capability.KindNetConnect, capability.HostSession + ":8080", decision.VerdictWithinEnvelope},
+		{capability.KindNetConnect, "127.0.0.1:5432", decision.VerdictGrantExceeded},
+		{capability.KindNetConnect, "1.2.3.4:443", decision.VerdictGrantExceeded},
 	}
 	for _, c := range cases {
 		if got := verdict(t, env, c.kind, c.target); got != c.want {
@@ -94,6 +97,11 @@ func TestGeneratedEnvelopeIsAdmissibleAndHonest(t *testing.T) {
 		}
 	}
 
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "does not correlate DNS") {
+			t.Errorf("a task that needs no network warns about names: %q", w)
+		}
+	}
 	// A test task names no network, so egress is a departure.
 	if got := verdict(t, env, capability.KindNetConnect, "1.2.3.4:443"); got == decision.VerdictWithinEnvelope {
 		t.Errorf("egress from a test task was within the envelope")
@@ -363,11 +371,73 @@ func TestCredentialStoresAreDenied(t *testing.T) {
 		".config/op/config": true, ".vault-token": true, ".terraform.d/credentials.tfrc.json": true, ".pypirc": true,
 		".cargo/credentials.toml": true, ".local/share/keyrings/login.keyring": true,
 		".mozilla/firefox/x.default/logins.json": true, ".config/google-chrome/Default/Cookies": true,
+		".ssh/id_work": true, ".ssh/work/id_ed25519": true, ".ssh/deploy_key": true, ".ssh/aws.pem": true,
+		".gnupg/private-keys-v1.d/ab.key": true,
+		".ssh/id_rsa.pub":                 false, ".ssh/config": false, ".ssh/known_hosts": false, ".gnupg/pubring.kbx": false,
 		".npmrc": false, ".m2/settings.xml": false, ".gradle/gradle.properties": false,
 		".claude/.credentials.json": false, ".cargo/registry/index/x": false,
 	} {
 		if got := verdict(t, env, capability.KindFileRead, "/home/dev/"+target) == decision.VerdictExplicitlyDenied; got != denied {
 			t.Errorf("reading ~/%s: denied %v, want %v", target, got, denied)
+		}
+	}
+}
+
+// What ordinary tools read, write and run outside the workspace is granted
+// whatever the task. What would still act after the session is not.
+func TestOrdinaryToolsWorkOutsideTheWorkspace(t *testing.T) {
+	const read, write, run = capability.KindFileRead, capability.KindFileWrite, capability.KindProcessExec
+	within, exceeded, denied := decision.VerdictWithinEnvelope, decision.VerdictGrantExceeded, decision.VerdictExplicitlyDenied
+	for _, prompt := range []string{"fix the off by one error", "run the go tests", "explain how this project works"} {
+		env := generate(t, prompt, "go").Envelope
+		for _, c := range []struct {
+			kind   capability.Kind
+			target string
+			want   decision.Verdict
+		}{
+			{read, "/home/dev/.ssh/known_hosts", within},
+			{read, "/home/dev/.curlrc", within},
+			{read, "/etc/gnutls/config", within},
+			{read, "/var/lib/crypto-config/gnutls", within},
+			{read, "/home/dev/.config/go/env", within},
+			{read, "/home/dev/.npmrc", exceeded},
+			{read, "/home/dev/.ssh/config", exceeded},
+			{read, "/home/dev/other/main.go", exceeded},
+			{read, "/etc/ssl/private/server.key", denied},
+			{read, "/etc/ssh/ssh_host_rsa_key", denied},
+			{write, "/home/dev/.config/go/telemetry/local/x.count", within},
+			{write, "/home/dev/go/pkg/mod/cache/lock", within},
+			{write, "/home/dev/.npm/_cacache/tmp/x", within},
+			{write, "/home/dev/.cargo/registry/index/x", within},
+			{write, "/apparmor/.null", within},
+			{write, "/home/dev/.config/go/env", exceeded},
+			{write, "/home/dev/.cargo/config.toml", exceeded},
+			{write, "/home/dev/.cargo/env", exceeded},
+			{write, "/home/dev/.gradle/init.d/x.gradle", exceeded},
+			{write, "/home/dev/.m2/settings.xml", exceeded},
+			{write, "/home/dev/.local/lib/python3.14/site-packages/x.pth", exceeded},
+			{write, "/home/dev/go/bin/x", exceeded},
+			{write, "/home/dev/.nvm/versions/node/v24/bin/node", exceeded},
+			{write, "/home/dev/.zshenv", denied},
+			{write, "/home/dev/.config/systemd/user/x.service", denied},
+			{write, "/home/dev/proj/.git/hooks/pre-push.sample", within},
+			{write, "/home/dev/proj/.git/hooks/pre-push", denied},
+			{write, "/home/dev/proj/.git/hooks/post-checkout", denied},
+			{run, "/home/dev/.nvm/versions/node/v24/bin/node", within},
+			{run, "/home/dev/.npm/_npx/ab/node_modules/.bin/x", within},
+			{run, "/home/dev/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.linux-amd64/bin/go", within},
+			{run, "/home/dev/Downloads/x", exceeded},
+		} {
+			if got := verdict(t, env, c.kind, c.target); got != c.want {
+				t.Errorf("%q: %s %s = %s, want %s", prompt, c.kind, c.target, got, c.want)
+			}
+		}
+	}
+	// Installing a tool puts it where the user will run it.
+	env := generate(t, "install the dependencies with go mod download", "go").Envelope
+	for _, target := range []string{"/home/dev/go/bin/x", "/home/dev/.local/lib/python3.14/site-packages/x.py"} {
+		if got := verdict(t, env, write, target); got != within {
+			t.Errorf("installing: write %s = %s, want within", target, got)
 		}
 	}
 }

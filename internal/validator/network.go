@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+
+	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 )
 
 // Network matching has one rule that matters more than all the others: a name
@@ -180,6 +182,11 @@ func IsValidPort(port int) bool {
 // Upstream should treat a true here as grounds for scrutiny by the risk engine
 // rather than as a clean selector mismatch.
 func CorrelationMissing(pattern, hostOrIP string) bool {
+	// Telemetry decides this name for every loopback connection without asking
+	// DNS, so an address that does not carry it is known not to be it.
+	if pattern == capability.HostSession {
+		return false
+	}
 	patternKind := ClassifyHost(pattern)
 	observedKind := ClassifyHost(hostOrIP)
 

@@ -74,6 +74,10 @@ type Result struct {
 	// re-run precedence with no guarantee of reaching the same answer.
 	MatchedGrantIndex int
 
+	// MatchedPattern is the one path pattern of MatchedGrant that covered the
+	// operation. Empty when the grant is not limited by path.
+	MatchedPattern string
+
 	// Violations details every way the observation departed from the envelope.
 	// A single event may violate more than once: an ungranted capability
 	// against a sensitive path that also exceeds a budget.

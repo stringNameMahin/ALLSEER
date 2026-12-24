@@ -4,6 +4,7 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -323,6 +324,49 @@ func TestRuntimeIoUringOpenIsObserved(t *testing.T) {
 		t.Fatalf("io_uring openat: %d", res)
 	}
 	assertKernelOpen(t, kernelOpen(t, records, target), target)
+}
+
+// Asking for a handle on a process opens no file, although newer kernels create
+// the handle through this hook. Go asks for one with every child it starts. A
+// pipe opened through /proc is somebody's data and is still reported.
+func TestRuntimeAProcessHandleIsNotAnOpen(t *testing.T) {
+	target := existingFile(t, "after-pidfd.txt")
+	var pipe [2]int
+	if err := syscall.Pipe2(pipe[:], syscall.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pipe[0])
+	defer syscall.Close(pipe[1])
+	l, records := loadAndAttachPrograms(t, ProgFileOpen)
+	trackThisCgroup(t, l)
+	thread := newLockedThread(t)
+	thread.do(func() {
+		const sysPidfdOpen = 434
+		fd, _, errno := syscall.Syscall(sysPidfdOpen, uintptr(os.Getpid()), 0, 0)
+		if errno != 0 {
+			t.Errorf("pidfd_open: %v", errno)
+			return
+		}
+		syscall.Close(int(fd))
+	})
+	r := newUring(t)
+	if res := r.openat(t, fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), pipe[0])); res < 0 {
+		t.Fatalf("opening the pipe: %d", res)
+	}
+	if res := r.openat(t, target); res < 0 {
+		t.Fatalf("opening the marker file: %d", res)
+	}
+
+	var names []string
+	collectUntil(t, records, 3*time.Second, func(d decoded) bool {
+		if d.event.File != nil {
+			names = append(names, d.event.File.Path)
+		}
+		return d.event.File != nil && d.event.File.Path == target
+	})
+	if len(names) != 2 || !strings.HasPrefix(names[0], "pipe:[") || names[1] != target {
+		t.Errorf("opens reported: %q, want the pipe and then %q", names, target)
+	}
 }
 
 // The legacy open syscall, where the architecture has one. arm64 has no open

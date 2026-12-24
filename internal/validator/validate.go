@@ -185,6 +185,7 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		winner := resolution.Winner
 		res.MatchedGrant = winner.Grant
 		res.MatchedGrantIndex = winner.Index
+		res.MatchedPattern = winner.Pattern
 		res.Reasoning = append(res.Reasoning, step("grant matched", "%s", resolution.Reason))
 
 		if exceeded, used, limit := budgetExhausted(winner, req.State); exceeded {
@@ -366,7 +367,7 @@ func (v *DefaultValidator) evaluate(entries []capability.Grant, obs capability.O
 		r := v.matcher.Match(entries[i], obs)
 		switch {
 		case r.Matched:
-			matches = append(matches, Match{Index: i, Grant: &entries[i]})
+			matches = append(matches, Match{Index: i, Grant: &entries[i], Pattern: r.Pattern})
 		case r.Unevaluable && unevaluable == nil:
 			cp := r
 			unevaluable = &cp
@@ -606,11 +607,11 @@ func describeSelectors(grants []capability.Grant, kind capability.Kind) string {
 		sel := grants[i].Selector
 		switch {
 		case len(sel.PathPatterns) > 0:
-			parts = append(parts, fmt.Sprint(sel.PathPatterns))
+			parts = append(parts, few(sel.PathPatterns))
 		case len(sel.Hosts) > 0:
-			parts = append(parts, fmt.Sprint(sel.Hosts))
+			parts = append(parts, few(sel.Hosts))
 		case len(sel.Executables) > 0:
-			parts = append(parts, fmt.Sprint(sel.Executables))
+			parts = append(parts, few(sel.Executables))
 		default:
 			parts = append(parts, "(unconstrained)")
 		}
@@ -619,6 +620,16 @@ func describeSelectors(grants []capability.Grant, kind capability.Kind) string {
 		return "no grant for this capability"
 	}
 	return fmt.Sprintf("%s within %v", kind, parts)
+}
+
+// few names the first patterns of a list. The session's own record holds all of
+// them, and somebody being asked needs the gist.
+func few(patterns []string) string {
+	const shown = 4
+	if len(patterns) <= shown {
+		return fmt.Sprint(patterns)
+	}
+	return fmt.Sprintf("%v and %d more", patterns[:shown], len(patterns)-shown)
 }
 
 func describeTarget(obs capability.Observation) string {

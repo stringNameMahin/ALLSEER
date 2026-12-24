@@ -185,15 +185,16 @@ const promptText = "approve and resume? [y/N]"
 func TestInteractiveDefaultPromptsOnARawTerminal(t *testing.T) {
 	d := startDaemonWith(t, "", "")
 	ctx := context.Background()
+	_, devTCP := elsewhere(t)
 
 	t.Run("raw mode", func(t *testing.T) {
 		ws := workspace(t)
 		marker, after := filepath.Join(ws, "finished"), filepath.Join(ws, "after")
 		r := shimOnTTY(t, d.socket, ws, script(t, fmt.Sprintf(`stty raw -echo
-(exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null
+(exec 3<>%s) 2>/dev/null
 sleep 2
 stty -a > %s
-echo x > %s`, after, marker)))
+echo x > %s`, devTCP, after, marker)))
 		sid := r.sessionID(t)
 		r.screen.waitFor(t, promptText, 20*time.Second)
 		if _, err := r.master.Write([]byte("y\r")); err != nil {
@@ -225,8 +226,8 @@ echo x > %s`, after, marker)))
 		marker, after, fg := filepath.Join(ws, "finished"), filepath.Join(ws, "after"), filepath.Join(ws, "fg")
 		r := shimOnTTY(t, d.socket, ws, script(t, fmt.Sprintf(`set -m
 stty raw -echo
-bash -c 'read -r -a st < /proc/$$/stat; echo ${st[4]} ${st[7]} > %s; (exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null; sleep 2; echo x > %s'
-stty -a > %s`, fg, marker, after)))
+bash -c 'read -r -a st < /proc/$$/stat; echo ${st[4]} ${st[7]} > %s; (exec 3<>%s) 2>/dev/null; sleep 2; echo x > %s'
+stty -a > %s`, fg, devTCP, marker, after)))
 		r.sessionID(t)
 		r.screen.waitFor(t, promptText, 20*time.Second)
 		if f := strings.Fields(readFile(t, fg)); len(f) != 2 || f[0] != f[1] || f[0] == strconv.Itoa(r.cmd.Process.Pid) {
@@ -251,10 +252,10 @@ stty -a > %s`, fg, marker, after)))
 		ws := workspace(t)
 		marker, after := filepath.Join(ws, "finished"), filepath.Join(ws, "after")
 		r := shimOnTTY(t, d.socket, ws, script(t, fmt.Sprintf(`stty raw -echo
-(exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null
+(exec 3<>%s) 2>/dev/null
 sleep 2
 stty -a > %s
-echo x > %s`, after, marker)))
+echo x > %s`, devTCP, after, marker)))
 		sid := r.sessionID(t)
 		r.screen.waitFor(t, promptText, 20*time.Second)
 		pending, err := d.client().PendingApprovals(ctx)

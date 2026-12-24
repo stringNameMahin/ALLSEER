@@ -174,7 +174,14 @@ func TestShippedSensitivityRatings(t *testing.T) {
 
 		// The rest of an SSH directory is high rather than critical: it
 		// enumerates rather than authenticates.
-		{"/home/dev/.ssh/known_hosts", capability.SeverityHigh, ""},
+		{"/home/dev/.ssh/config", capability.SeverityHigh, ""},
+		{"/home/dev/.ssh/authorized_keys", capability.SeverityHigh, ""},
+		{"/home/dev/.ssh/work", capability.SeverityHigh, "a key whose name does not say so"},
+		{"/home/dev/.ssh/kwork", capability.SeverityHigh, "a key whose name does not say so"},
+		{"/home/dev/.ssh/clients/known_x", capability.SeverityHigh, "one directory down"},
+		{"/home/dev/.ssh/id_ed25519.pub", capability.SeverityHigh, "a public key is not the private one"},
+		{"/home/dev/.ssh/known_hosts", capability.SeverityMedium, "curl reads it on every run"},
+		{"/home/dev/.ssh/known_hosts.old", capability.SeverityMedium, ""},
 		{"/home/dev/webapp/.env", capability.SeverityHigh, "inside a workspace, still a token store"},
 		{"/home/dev/.npmrc", capability.SeverityHigh, "publish tokens"},
 		{"/proc/4021/environ", capability.SeverityHigh, "another process's environment"},
@@ -213,8 +220,8 @@ func TestShippedSensitivityRatings(t *testing.T) {
 }
 
 // Highest grade wins, so a narrower entry can only ever raise a path. The
-// shipped list depends on this: `/**/.ssh/id_*` is critical and `/**/.ssh/**`
-// is high, and both match a private key.
+// shipped list depends on this: a private key matches both the critical entry
+// for key names and the high one for the rest of an SSH directory.
 func TestHighestGradeWins(t *testing.T) {
 	o := oracleFrom(t, `
   - patterns: [/ws/**]

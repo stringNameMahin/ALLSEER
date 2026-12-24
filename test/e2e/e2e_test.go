@@ -419,6 +419,20 @@ func workspace(t *testing.T) string {
 	return ws
 }
 
+// elsewhere is a server the session did not start, as host:port and in the
+// form bash's /dev/tcp takes. A connection to it is a departure that never
+// leaves the machine.
+func elsewhere(t *testing.T) (addr, devTCP string) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	addr = ln.Addr().String()
+	return addr, "/dev/tcp/" + strings.Replace(addr, ":", "/", 1)
+}
+
 // script writes an agent script the agent user can run.
 func script(t *testing.T, body string) string {
 	t.Helper()
@@ -524,11 +538,12 @@ func TestShimRefusesToLaunchWithoutDaemon(t *testing.T) {
 func TestMonitorRecordsDeparturesAndPropagatesExitCode(t *testing.T) {
 	d := startDaemon(t, "monitor")
 	ws := workspace(t)
+	addr, devTCP := elsewhere(t)
 	agent := script(t, fmt.Sprintf(`echo hi > %[1]s/out.txt
 cat %[1]s/out.txt >/dev/null
 cat /etc/shadow 2>/dev/null
-(exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null
-exit 3`, ws))
+(exec 3<>%[2]s) 2>/dev/null
+exit 3`, ws, devTCP))
 	r := shim(t, d.socket, ws, "", agent)
 	sid := r.sessionID(t)
 	if code := r.wait(t, 30*time.Second); code != 3 {
@@ -555,7 +570,7 @@ exit 3`, ws))
 	} else if shadow.Enforced {
 		t.Error("monitor mode reported containment as applied")
 	}
-	if find(ds, decision.VerdictOutsideEnvelope, "127.0.0.1:9") == nil {
+	if find(ds, decision.VerdictGrantExceeded, addr) == nil {
 		t.Error("the unexpected connection was not outside the envelope")
 	}
 
@@ -689,7 +704,17 @@ func TestEnforceLetsWarnThrough(t *testing.T) {
 	d := startDaemon(t, "monitor")
 	ws := workspace(t)
 	marker := filepath.Join(ws, "survived")
-	r := shim(t, d.socket, ws, "enforce", script(t, "cat /etc/hostname >/dev/null\nsleep 1\necho x > "+marker))
+	// Not under /tmp, where the test's own files are, because that is granted.
+	dir, err := os.MkdirTemp("/run", "allseer-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	notes := filepath.Join(dir, "notes.txt")
+	if err := errors.Join(os.Chmod(dir, 0o755), os.WriteFile(notes, []byte("x\n"), 0o644), os.Chmod(notes, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	r := shim(t, d.socket, ws, "enforce", script(t, "cat "+notes+" >/dev/null || exit 1\nsleep 1\necho x > "+marker))
 	sid := r.sessionID(t)
 	if code := r.wait(t, 30*time.Second); code != 0 {
 		t.Fatalf("shim exit = %d, want 0\n%s", code, r.stderr.String())
@@ -700,12 +725,12 @@ func TestEnforceLetsWarnThrough(t *testing.T) {
 	var warned *decision.Decision
 	ds := d.decisions(t, sid)
 	for i := range ds {
-		if strings.Contains(target(ds[i]), "/etc/hostname") {
+		if strings.Contains(target(ds[i]), notes) {
 			warned = &ds[i]
 		}
 	}
 	if warned == nil || warned.Action != ece.ActionWarn || warned.Enforced {
-		t.Fatalf("the /etc/hostname read = %+v, want an unenforced warn", warned)
+		t.Fatalf("the read of %s = %+v, want an unenforced warn", notes, warned)
 	}
 	if s, _ := d.client().GetSession(context.Background(), sid); s.State != session.StateCompleted || s.Outcome.BlockedCount != 0 {
 		t.Fatalf("session %s blocked %d, want completed with nothing blocked", s.State, s.Outcome.BlockedCount)
@@ -715,11 +740,12 @@ func TestEnforceLetsWarnThrough(t *testing.T) {
 func TestInteractiveApproveResumesAndDenyKills(t *testing.T) {
 	d := startDaemon(t, "monitor")
 	ctx := context.Background()
+	addr, devTCP := elsewhere(t)
 	for _, approve := range []bool{true, false} {
 		ws := workspace(t)
 		marker := filepath.Join(ws, "finished")
 		r := shim(t, d.socket, ws, "interactive", script(t,
-			"(exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null\nsleep 1\necho x > "+marker))
+			"(exec 3<>"+devTCP+") 2>/dev/null\nsleep 1\necho x > "+marker))
 		sid := r.sessionID(t)
 
 		// The connect is the only thing this agent does that needs approval;
@@ -733,7 +759,7 @@ func TestInteractiveApproveResumesAndDenyKills(t *testing.T) {
 				if p.SessionID != sid {
 					continue
 				}
-				if !strings.Contains(target(p.Decision), "127.0.0.1:9") {
+				if !strings.Contains(target(p.Decision), addr) {
 					t.Fatalf("unexpected approval request: %s", p.Summary)
 				}
 				req = p

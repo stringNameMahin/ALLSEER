@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 )
 
 func TestMatchPort(t *testing.T) {
@@ -141,6 +143,17 @@ func TestHostnamesAndAddressesNeverCorrelate(t *testing.T) {
 			t.Errorf("CorrelationMissing(%q, %q) = false; the risk engine would never learn correlation failed",
 				p.pattern, p.observed)
 		}
+	}
+}
+
+// Telemetry settles the session's own name without DNS, so an address without it
+// is a plain mismatch. Granting it must not make every connection uncertain.
+func TestTheSessionsOwnNameNeedsNoCorrelation(t *testing.T) {
+	if CorrelationMissing(capability.HostSession, "93.184.216.34") {
+		t.Error("an address is reported as possibly the session's own server")
+	}
+	if MatchHost(capability.HostSession, "127.0.0.1") || !MatchHost(capability.HostSession, capability.HostSession) {
+		t.Error("the session's own name matches by anything but itself")
 	}
 }
 

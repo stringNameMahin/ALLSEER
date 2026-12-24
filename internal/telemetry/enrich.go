@@ -88,6 +88,15 @@ func (p *PathEnricher) Enrich(_ context.Context, e *event.Event) error {
 	if f.KernelPath {
 		return kernelPath(f)
 	}
+	// What /dev/stderr and a shell's <(command) are. The kernel said that what
+	// was opened is no file, and only root can redirect these names, so there is
+	// nothing to look up: the process may be gone by now.
+	if f.Pseudo {
+		if own, ok := standardDescriptor(f.Path, e.Process.PID); ok {
+			f.ResolvedPath = own
+			return nil
+		}
+	}
 
 	full := f.Path
 	if !filepath.IsAbs(full) {
@@ -126,12 +135,9 @@ func (p *PathEnricher) Enrich(_ context.Context, e *event.Event) error {
 			}
 		}
 	}
-	// A process opening its own descriptor again, which is what /dev/stderr and
-	// a shell's <(command) are. The descriptor is often closed by now. That is
-	// no doubt about a name only root can redirect, once the kernel said that
-	// what it opened is no file.
+	// A process opening its own descriptor again by some other name.
 	if own, ok := ownDescriptor(w.resolved(), e.Process.PID); ok {
-		if opened && !(f.Pseudo && descriptorName(f.Path)) {
+		if opened {
 			if err := p.confirm(w.resolved(), f); err != nil {
 				return err
 			}
@@ -267,28 +273,26 @@ func ownDescriptor(path string, pid int32) (string, bool) {
 	return "/proc/self/fd/" + rest, true
 }
 
-// descriptorName reports whether a path the process passed can only mean one of
-// a process's descriptors: every component is one that root alone can replace.
-func descriptorName(path string) bool {
+// standardDescriptor recognises the names of a process's own descriptors that
+// root alone can redirect, and returns the form ownDescriptor gives them.
+func standardDescriptor(path string, pid int32) (string, bool) {
+	own := "/proc/" + strconv.Itoa(int(pid)) + "/fd/"
 	switch path {
-	case "/dev/stdin", "/dev/stdout", "/dev/stderr":
-		return true
-	}
-	rest, ok := strings.CutPrefix(path, "/dev/fd/")
-	if !ok {
-		var pid string
-		if rest, ok = strings.CutPrefix(path, "/proc/"); !ok {
-			return false
-		}
-		if pid, rest, ok = strings.Cut(rest, "/fd/"); !ok {
-			return false
-		}
-		if _, err := strconv.ParseUint(pid, 10, 31); err != nil && pid != "self" {
-			return false
+	case "/dev/stdin":
+		path = own + "0"
+	case "/dev/stdout":
+		path = own + "1"
+	case "/dev/stderr":
+		path = own + "2"
+	default:
+		for _, dir := range []string{"/dev/fd/", "/proc/self/fd/"} {
+			if n, ok := strings.CutPrefix(path, dir); ok {
+				path = own + n
+				break
+			}
 		}
 	}
-	_, err := strconv.ParseUint(rest, 10, 31)
-	return err == nil
+	return ownDescriptor(path, pid)
 }
 
 // walkResult is a path resolved as far as the filesystem allows: path exists,

@@ -33,7 +33,7 @@ func TestRunningSessionReportsItsCountsSoFar(t *testing.T) {
 	}
 
 	// One read the envelope grants and one it does not.
-	r.feed(t, sid, read(r.ws+"/main_test.go"), read("/etc/hostname"))
+	r.feed(t, sid, read(r.ws+"/main_test.go"), read("/srv/notes.txt"))
 	waitFor(t, "two decisions in the live counters", func() bool {
 		s, err := r.client.GetSession(ctx, sid)
 		return err == nil && s.Summary.DecisionsIssued == 2

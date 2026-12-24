@@ -897,6 +897,10 @@ int proc_exit(struct trace_event_raw_sched_process_exit *ctx)
  * is what separates "a process read a file" from "a process was executed". */
 #define ALLSEER_FMODE_EXEC  0x20
 
+/* PID_FS_MAGIC from include/uapi/linux/magic.h: the filesystem pidfds live in
+ * since Linux 6.9. */
+#define ALLSEER_PIDFS_MAGIC  0x50494446
+
 /* walk_path writes the path of a file or directory into out, components
  * reversed, and returns what it could establish (enum allseer_path_flag).
  *
@@ -1439,6 +1443,12 @@ int BPF_PROG(file_open, struct file *file)
 	 * kernel reads the header and refuses - so what is lost is the attempt,
 	 * not an access. */
 	if (BPF_CORE_READ(file, f_flags) & ALLSEER_FMODE_EXEC)
+		return 0;
+
+	/* A pidfd is a handle on a process, not a file anyone named. Kernels that
+	 * keep them in a filesystem of their own create one through this hook, and
+	 * some runtimes ask for one with every child they start. */
+	if (BPF_CORE_READ(file, f_inode, i_sb, s_magic) == ALLSEER_PIDFS_MAGIC)
 		return 0;
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);

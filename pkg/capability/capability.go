@@ -167,6 +167,12 @@ type Observation struct {
 	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
+// HostSession names a destination on this machine's loopback address that no
+// program outside the session serves. Telemetry assigns it from the kernel's
+// record of who is listening, never from DNS: names under .localhost are
+// reserved and no name server answers for them (RFC 6761).
+const HostSession = "session.localhost"
+
 // Attribute keys carried on an Observation.
 //
 // Only the keys the validator matches on are fixed here. Probes may add

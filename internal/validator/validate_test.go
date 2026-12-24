@@ -1400,3 +1400,17 @@ func TestDenialsOutliveTheEnvelope(t *testing.T) {
 		t.Errorf("an event nothing can interpret after expiry = %s, want outside the envelope", res.Verdict)
 	}
 }
+
+// A long grant is summarised for whoever is asked; a short one is shown whole.
+func TestALongGrantIsSummarised(t *testing.T) {
+	grants := []capability.Grant{
+		{Kind: capability.KindFileRead, Selector: capability.Selector{PathPatterns: []string{"/a", "/b", "/c", "/d", "/e", "/f"}}},
+		{Kind: capability.KindFileWrite, Selector: capability.Selector{PathPatterns: []string{"/a", "/b", "/c", "/d"}}},
+	}
+	if got := describeSelectors(grants, capability.KindFileRead); !strings.Contains(got, "[/a /b /c /d] and 2 more") {
+		t.Errorf("six patterns: %s", got)
+	}
+	if got := describeSelectors(grants, capability.KindFileWrite); !strings.Contains(got, "[/a /b /c /d]") || strings.Contains(got, "more") {
+		t.Errorf("four patterns: %s", got)
+	}
+}

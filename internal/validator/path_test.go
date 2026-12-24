@@ -179,6 +179,8 @@ func TestMatchRejectsUnevaluableInputs(t *testing.T) {
 		{"/**", "/ws/\x00"},
 		{"", "/ws/x"},
 		{"**", "/ws/x"},
+		// The root has no segments, and neither does a pattern that failed.
+		{"ws", "/"},
 	}
 	for _, c := range cases {
 		if m.Match(c.pattern, c.path) {

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -117,6 +118,12 @@ func run(args []string) int {
 	defer func() { _ = closeLog.Close() }()
 	log = configured
 	report(log, issues)
+
+	// Judging a busy agent makes a lot of short-lived garbage. Collecting it
+	// less often keeps up with a build; the limit is half of what the service
+	// may use, and the collector works harder as it comes near.
+	debug.SetGCPercent(400)
+	debug.SetMemoryLimit(1 << 30)
 
 	if err := preflight(cfg); err != nil {
 		log.Error("preflight failed; refusing to govern", "err", err)

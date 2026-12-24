@@ -38,7 +38,7 @@ telemetry:
   # Must be a power-of-two multiple of the page size. Larger buffers tolerate
   # consumer stalls at the cost of locked memory.
   ring_buffer_size: 16777216
-  event_channel_size: 16384
+  event_channel_size: 65536
   # Empty means attach everything. Narrowing this is the main lever for reducing
   # overhead, paid for in blind spots. File opens (openat or file_open) and
   # connects (connect or socket_connect) must stay: without them the daemon

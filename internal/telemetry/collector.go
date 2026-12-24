@@ -48,8 +48,8 @@ type CollectorOptions struct {
 	Loader Loader
 	// Decoder turns records into events. Nil uses this build's decoder.
 	Decoder Decoder
-	// Enrichers run in order on every attributed event. Nil installs the path
-	// and exec enrichers.
+	// Enrichers run in order on every attributed event. Nil installs the path,
+	// exec and loopback enrichers.
 	Enrichers []Enricher
 	// Tracker records process ancestry. Nil creates one.
 	Tracker *ProcTracker
@@ -143,7 +143,7 @@ func NewLiveCollector(cfg Config, opts CollectorOptions) (*LiveCollector, error)
 	enr := opts.Enrichers
 	if enr == nil {
 		paths := &PathEnricher{}
-		enr = []Enricher{paths, &ExecEnricher{Paths: paths}}
+		enr = []Enricher{paths, &ExecEnricher{Paths: paths}, &LoopbackEnricher{}}
 	}
 	tr := opts.Tracker
 	if tr == nil {

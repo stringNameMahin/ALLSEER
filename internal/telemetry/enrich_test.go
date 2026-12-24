@@ -561,6 +561,7 @@ func TestOwnDescriptorsAreNamedAlike(t *testing.T) {
 		{"through a link to something else since", link, me, true, true, 7, ""},
 		{"through a link, closed", gone, me, true, true, 7, ""},
 		{"a file that is gone", "/dev/fd/9999", me, true, false, 7, ""},
+		{"by a process that has exited", "/dev/fd/63", 1 << 30, true, true, 7, "/proc/self/fd/63"},
 		{"refused by the kernel", "/dev/fd/9999", me, false, false, 0, "/proc/self/fd/9999"},
 		{"another process's", self + fd, 1, true, true, st.Ino, self + fd},
 	}
@@ -580,13 +581,16 @@ func TestOwnDescriptorsAreNamedAlike(t *testing.T) {
 }
 
 func TestOnlyFixedNamesMeanADescriptor(t *testing.T) {
-	for path, want := range map[string]bool{
-		"/dev/stdin": true, "/dev/stderr": true, "/dev/fd/63": true, "/proc/self/fd/0": true, "/proc/12/fd/3": true,
-		"/dev/fd/../x": false, "/dev/fd/": false, "/dev/fdx": false, "/proc/self/fd/a": false,
-		"/proc/self/cwd/fd/3": false, "/proc/x/fd/3": false, "/tmp/link": false, "dev/fd/3": false,
+	for path, want := range map[string]string{
+		"/dev/stdin": "0", "/dev/stdout": "1", "/dev/stderr": "2", "/dev/fd/63": "63", "/proc/self/fd/0": "0", "/proc/12/fd/3": "3",
+		"/dev/fd/../x": "", "/dev/fd/": "", "/dev/fdx": "", "/proc/self/fd/a": "", "/proc/13/fd/3": "",
+		"/proc/self/cwd/fd/3": "", "/proc/x/fd/3": "", "/tmp/link": "", "dev/fd/3": "",
 	} {
-		if got := descriptorName(path); got != want {
-			t.Errorf("descriptorName(%q) = %v", path, got)
+		if want != "" {
+			want = "/proc/self/fd/" + want
+		}
+		if got, ok := standardDescriptor(path, 12); got != want || ok != (want != "") {
+			t.Errorf("%q means %q, %v; want %q", path, got, ok, want)
 		}
 	}
 }

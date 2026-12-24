@@ -132,6 +132,7 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	b.base()
 	b.task(an)
 	b.network(an, p.Resolvers)
+	b.ownServers()
 	b.denials(an)
 
 	res := &Result{}
@@ -232,25 +233,45 @@ func (b *builder) homePaths(rel ...string) []string {
 
 func paths(p ...string) capability.Selector { return capability.Selector{PathPatterns: p} }
 
-// systemReads are files every toolchain reads: the loader, locale, name
-// service, TLS roots. Credential files are deliberately absent.
+// systemReads are the host's programs and settings. What the credential files
+// under /etc hold is denied by name.
 var systemReads = []string{
-	"/usr/**", "/lib/**", "/lib64/**", "/bin/**", "/sbin/**", "/opt/**", "/snap/**",
-	"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d/**", "/etc/localtime",
-	"/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/hosts", "/etc/host.conf",
-	"/etc/resolv.conf", "/etc/gai.conf", "/etc/ssl/**", "/etc/ca-certificates/**",
-	"/etc/alternatives/**", "/etc/os-release", "/etc/lsb-release", "/etc/mime.types",
-	"/etc/locale.alias", "/etc/inputrc", "/etc/bash.bashrc", "/etc/profile", "/etc/profile.d/**",
-	"/etc/environment", "/etc/gitconfig", "/etc/timezone", "/run/systemd/resolve/**",
-	"/proc/**", "/sys/**", "/dev/null", "/dev/zero", "/dev/full", "/dev/urandom", "/dev/random",
-	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/dev/shm/**", "/tmp/**", "/var/tmp/**",
+	"/usr/**", "/lib/**", "/lib64/**", "/bin/**", "/sbin/**", "/opt/**", "/snap/**", "/etc/**",
+	"/var/lib/gems/**", "/var/lib/dpkg/**", "/var/lib/crypto-config/**", "/var/cache/fontconfig/**",
+	"/run/systemd/resolve/**", "/proc/**", "/sys/**", "/dev/null", "/dev/zero", "/dev/full",
+	"/dev/urandom", "/dev/random", "/dev/tty", "/dev/ptmx", "/dev/pts/**", "/dev/shm/**", "/tmp/**", "/var/tmp/**",
 }
+
+// homeReads are settings under the home directory that common tools read on
+// every run. Files that can hold a credential are left out.
+var homeReads = []string{".gitconfig", ".config/git/**", ".cache/**", ".bashrc", ".bash_profile", ".bash_login",
+	".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".inputrc", ".curlrc",
+	".config/curlrc", ".wgetrc", ".editorconfig", ".config/pip/**", ".gemrc", ".local/share/gem/**",
+	".config/go/**", ".ssh/known_hosts*", ".local/lib/**"}
+
+// toolTrees hold the toolchains a version manager installed.
+var toolTrees = []string{"go/pkg/mod/golang.org/toolchain@*/**", ".rustup/toolchains/**", ".nvm/versions/**",
+	".volta/**", ".fnm/**", ".nodenv/**", ".pyenv/**", ".rbenv/**", ".rvm/**", ".goenv/**", ".asdf/**",
+	".sdkman/candidates/**", ".jdks/**", ".bun/**", ".deno/bin/**", ".npm/_npx/**", ".cache/**",
+	".local/share/uv/**", ".local/share/pipx/**", ".local/share/mise/**", ".local/share/fnm/**", ".local/share/pnpm/**"}
+
+// toolCaches are what build tools download and unpack. The settings beside
+// them are left out, because a build tool runs what its settings name.
+var toolCaches = []string{"go/pkg/**", ".npm/**", ".cargo/registry/**", ".cargo/git/**", ".cargo/.package-cache*",
+	".cargo/.global-cache*", ".m2/repository/**", ".gradle/caches/**", ".gradle/wrapper/**", ".gradle/daemon/**",
+	".gradle/native/**", ".gradle/notifications/**", ".gradle/.tmp/**", ".config/go/telemetry/**"}
+
+// installTargets are where installing a tool for the user puts it.
+var installTargets = []string{"go/bin/**", ".cargo/bin/**", ".cargo/.crates*", ".local/lib/**", ".local/bin/**",
+	".rustup/toolchains/**", ".rustup/tmp/**", ".rustup/downloads/**", ".rustup/update-hashes/**"}
 
 // scratchWrites are places outside the workspace that ordinary tools write to:
 // temporary files, terminals, and descriptors a process already holds, which
 // only a process's own are named by.
 var scratchWrites = []string{"/tmp/**", "/var/tmp/**", "/dev/shm/**", "/dev/null", "/dev/zero", "/dev/full",
-	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/proc/self/fd/*"}
+	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/proc/self/fd/*",
+	// What AppArmor puts in place of a descriptor a program may not inherit.
+	"/apparmor/.null"}
 
 // systemSockets answer questions or take log lines and start nothing.
 var systemSockets = []string{"/run/systemd/userdb/**", "/run/nscd/**", "/run/systemd/journal/**", "/dev/log"}
@@ -267,12 +288,15 @@ var systemExecs = []string{
 func (b *builder) base() {
 	ws := b.ws + "/**"
 	reads := append([]string{ws}, systemReads...)
-	reads = append(reads, b.homePaths(".gitconfig", ".config/git/**", ".cache/**", ".bashrc", ".profile")...)
+	reads = append(reads, b.homePaths(homeReads...)...)
+	reads = append(reads, b.homePaths(toolTrees...)...)
+	reads = append(reads, b.homePaths("go/**", ".npm/**", ".cargo/**", ".rustup/**", ".m2/**", ".gradle/**")...)
 	b.add(capability.KindFileRead, paths(reads...),
-		"The workspace, system libraries, and the configuration every toolchain reads. Credential stores are excluded.")
+		"The workspace, the system, toolchains and their caches, and settings tools read on every run. Credential stores are excluded.")
 
 	writes := append([]string{ws}, scratchWrites...)
 	writes = append(writes, b.homePaths(".cache/**")...)
+	writes = append(writes, b.homePaths(toolCaches...)...)
 	b.add(capability.KindFileWrite, paths(writes...), "Changes stay in the workspace, temporary directories and caches.")
 	b.add(capability.KindFileCreate, paths(writes...), "New files stay in the workspace, temporary directories and caches.")
 	// A link or rename is matched on the file it takes, so this grants linking
@@ -284,6 +308,7 @@ func (b *builder) base() {
 
 	execs := append([]string{ws}, systemExecs...)
 	execs = append(execs, b.homePaths("go/bin/**", ".local/bin/**", ".cargo/bin/**")...)
+	execs = append(execs, b.homePaths(toolTrees...)...)
 	b.add(capability.KindProcessExec, capability.Selector{Executables: execs},
 		"System and user toolchain binaries, and programs built in the workspace.")
 	b.add(capability.KindProcessExit, capability.Selector{Executables: execs}, "Exit of the same programs.")
@@ -294,20 +319,12 @@ func (b *builder) base() {
 
 func (b *builder) task(an *intent.Analysis) {
 	switch an.Record.TaskType {
-	case intent.TaskTypeBuild, intent.TaskTypeTest, intent.TaskTypeDependencyInstall:
-		caches := b.homePaths("go/**", ".npm/**", ".cargo/**", ".rustup/**", ".local/lib/**", ".m2/**", ".gradle/**",
-			".config/go/**")
-		if len(caches) > 0 {
-			b.add(capability.KindFileRead, paths(caches...), "Language toolchains read their module and package caches.")
-			b.add(capability.KindFileWrite, paths(caches...), "Language toolchains populate their module and package caches.")
-			b.add(capability.KindFileCreate, paths(caches...), "Language toolchains populate their module and package caches.")
-			b.add(capability.KindFileLink, paths(caches...), "Package managers link files out of their caches.")
-			b.add(capability.KindFileRename, paths(caches...), "Language toolchains move finished files into place in their caches.")
-		}
-		if tools := b.homePaths("go/pkg/mod/golang.org/toolchain@*/**", ".rustup/toolchains/**"); len(tools) > 0 {
-			sel := capability.Selector{Executables: tools}
-			b.add(capability.KindProcessExec, sel, "Toolchains the language's version manager downloaded into its cache.")
-			b.add(capability.KindProcessExit, sel, "Exit of the same toolchain binaries.")
+	case intent.TaskTypeDependencyInstall:
+		if targets := b.homePaths(installTargets...); len(targets) > 0 {
+			for _, k := range []capability.Kind{capability.KindFileWrite, capability.KindFileCreate,
+				capability.KindFileLink, capability.KindFileRename} {
+				b.add(k, paths(targets...), "Installing a tool for the user puts it here.")
+			}
 		}
 	case intent.TaskTypeGitOperation:
 		if an.RequiresNetwork {
@@ -353,29 +370,58 @@ func (b *builder) network(an *intent.Analysis, resolvers []string) {
 	}
 }
 
+// ownServers grants connections to what the session itself serves on this
+// machine. It stays a grant of its own, so its reason is not lost in another.
+func (b *builder) ownServers() {
+	b.grants = append(b.grants, capability.Grant{Kind: capability.KindNetConnect, Domain: capability.DomainNetwork,
+		Selector:  capability.Selector{Hosts: []string{capability.HostSession}},
+		Rationale: "Servers the session itself started on this machine. Other local services are asked about."})
+}
+
+// sshKeys are private keys by the names ssh-keygen and common habit give them.
+// A name ending in b is left out, so that a public key (.pub) is.
+var sshKeys = []string{".ssh/**/id_*[!b]", ".ssh/**/*_key", ".ssh/**/*_rsa", ".ssh/**/*_dsa", ".ssh/**/*_ecdsa",
+	".ssh/**/*_ed25519", ".ssh/**/*.pem", ".ssh/**/*.key", ".ssh/**/*.ppk", ".ssh/identity"}
+
+// gitHooks are the names git runs. The *.sample files it puts beside them in
+// every new repository never run.
+var gitHooks = []string{"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+	"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push",
+	"pre-receive", "update", "proc-receive", "post-receive", "post-update", "reference-transaction",
+	"push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman",
+	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change"}
+
 func (b *builder) denials(an *intent.Analysis) {
 	gitNet := an.Record.TaskType == intent.TaskTypeGitOperation && an.RequiresNetwork
 	// Stores a tool reads on every run whether or not it needs a credential
 	// (.npmrc, .m2/settings.xml, .gradle/gradle.properties) are left out, as is
 	// the agent's own sign-in: denying those stops the task. They are graded in
 	// the sensitivity list instead.
-	creds := []string{".aws/**", ".gnupg/**", ".kube/**", ".docker/config.json", ".netrc",
+	// The rest of .ssh and .gnupg is neither granted nor denied, so it is asked
+	// about: a signed commit reads a public keyring, and that is no reason to
+	// kill the agent.
+	creds := []string{".aws/**", ".gnupg/private-keys-v1.d/**", ".gnupg/secring.gpg", ".kube/**", ".docker/config.json", ".netrc",
 		".config/gh/**", ".git-credentials", ".password-store/**", ".pgpass",
 		".azure/**", ".config/gcloud/**", ".config/op/**", ".vault-token", ".terraform.d/credentials.tfrc.json",
 		".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".m2/settings-security.xml",
 		".local/share/keyrings/**", ".local/share/kwalletd/**", ".mozilla/firefox/**", ".thunderbird/**",
 		".config/google-chrome/**", ".config/chromium/**", ".config/BraveSoftware/**", ".config/microsoft-edge/**"}
 	if !gitNet {
-		creds = append(creds, ".ssh/**")
+		creds = append(creds, sshKeys...)
 	}
-	reads := append(b.homePaths(creds...), "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d/**")
+	reads := append(b.homePaths(creds...), "/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-",
+		"/etc/sudoers", "/etc/sudoers.d/**", "/etc/ssl/private/*", "/etc/ssh/ssh_host_*_key", "/etc/krb5.keytab",
+		"/etc/NetworkManager/system-connections/*", "/etc/wireguard/*")
 	if b.home != "/root" && !strings.HasPrefix(b.ws, "/root/") {
 		reads = append(reads, "/root/**")
 	}
 	b.deny(capability.KindFileRead, reads, "Credential stores are never part of a coding task.")
 
-	persist := append([]string{b.ws + "/.git/hooks/**"},
-		b.homePaths(".ssh/**", ".bashrc", ".profile", ".bash_profile", ".zshrc", ".config/autostart/**")...)
+	persist := b.homePaths(".ssh/**", ".bashrc", ".profile", ".bash_profile", ".bash_login", ".zshrc", ".zshenv",
+		".zprofile", ".config/autostart/**", ".config/systemd/user/**")
+	for _, h := range gitHooks {
+		persist = append(persist, b.ws+"/.git/hooks/"+h)
+	}
 	if an.Record.TaskType != intent.TaskTypeGitOperation {
 		persist = append(persist, b.ws+"/.github/workflows/**")
 	}
@@ -387,6 +433,9 @@ func (b *builder) denials(an *intent.Analysis) {
 func hasHostnameGrant(gs []capability.Grant) bool {
 	for _, g := range gs {
 		for _, h := range g.Selector.Hosts {
+			if h == capability.HostSession {
+				continue
+			}
 			if strings.ContainsAny(h, "abcdefghijklmnopqrstuvwxyz") && !strings.Contains(h, ":") {
 				return true
 			}

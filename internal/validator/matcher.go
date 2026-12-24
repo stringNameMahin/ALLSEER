@@ -47,6 +47,9 @@ type MatchResult struct {
 	// Reason explains the outcome for the reasoning chain that reaches the
 	// audit log.
 	Reason string
+
+	// Pattern is the path pattern that covered the target, where one did.
+	Pattern string
 }
 
 // SelectorMatcher implements Matcher over the path and network matchers.
@@ -102,10 +105,13 @@ func (m *SelectorMatcher) Match(g capability.Grant, obs capability.Observation) 
 		return m.matchNetwork(g.Selector, obs)
 
 	case capability.DomainProcess:
-		if r := m.matchPaths(g.Selector.Executables, obs.Target, "executable"); !r.Matched {
-			return r
+		program := m.matchPaths(g.Selector.Executables, obs.Target, "executable")
+		if !program.Matched {
+			return program
 		}
-		return matchArgs(g.Selector.ArgPatterns, obs.Attributes[capability.AttrArgv])
+		r := matchArgs(g.Selector.ArgPatterns, obs.Attributes[capability.AttrArgv])
+		r.Pattern = program.Pattern
+		return r
 
 	default:
 		// Privilege, IPC, and kernel capabilities have no selector dimension of
@@ -131,9 +137,17 @@ func (m *SelectorMatcher) matchPaths(patterns []string, target, label string) Ma
 		return unevaluable("%s %q is not a resolved absolute path", label, target)
 	}
 
+	covers := func(p string) bool { return m.paths.Match(p, target) }
+	if _, ok := m.paths.(*GlobPathMatcher); ok {
+		// The same answer, with the target split once for the whole list.
+		segs, _ := resolvedSegments(target)
+		covers = func(p string) bool { return parsePattern(p).covers(segs) }
+	}
 	for _, p := range patterns {
-		if m.paths.Match(p, target) {
-			return matched("%s %q matches %q", label, target, p)
+		if covers(p) {
+			r := matched("%s %q matches %q", label, target, p)
+			r.Pattern = p
+			return r
 		}
 	}
 	return mismatch("no %s pattern covers %q", label, target)

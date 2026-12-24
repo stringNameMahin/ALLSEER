@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,32 @@ func process(t *testing.T, p *EventPipeline, e *event.Event) *ProcessingContext 
 		t.Fatalf("ProcessContext: %v", err)
 	}
 	return pc
+}
+
+// A decision names the one pattern that covered it, not the grant's whole
+// list, and leaves the envelope's own grant as it was.
+func TestADecisionNamesThePatternThatCoveredIt(t *testing.T) {
+	env := envelope([]capability.Grant{
+		pathGrant(capability.KindFileWrite, 0, "/ws/**", "/tmp/**", "/cache/*"),
+		{Kind: capability.KindProcessExec, Domain: capability.DomainProcess,
+			Selector: capability.Selector{Executables: []string{"/bin/**", "/usr/bin/*"}}},
+	}, nil, ece.Constraints{})
+	p := build(t, env, session.NewState("s-1", env), simpleRules())
+
+	d := process(t, p, fileEvent("e-1", capability.KindFileWrite, "/tmp/x")).Decision
+	if d.MatchedGrant == nil || !slices.Equal(d.MatchedGrant.Selector.PathPatterns, []string{"/tmp/**"}) {
+		t.Errorf("a write to /tmp names %+v", d.MatchedGrant)
+	}
+	run := &event.Event{ID: "e-2", SessionID: "s-1", Capability: capability.KindProcessExec, WallClock: baseTime,
+		Observation: capability.Observation{Kind: capability.KindProcessExec, Domain: capability.DomainProcess, Target: "/usr/bin/go"}}
+	d = process(t, p, run).Decision
+	if d.MatchedGrant == nil || !slices.Equal(d.MatchedGrant.Selector.Executables, []string{"/usr/bin/*"}) ||
+		len(d.MatchedGrant.Selector.PathPatterns) != 0 {
+		t.Errorf("running go names %+v", d.MatchedGrant)
+	}
+	if len(env.Grants[0].Selector.PathPatterns) != 3 || len(env.Grants[1].Selector.Executables) != 2 {
+		t.Errorf("the envelope changed: %+v", env.Grants)
+	}
 }
 
 // --- 1. normal flow ----------------------------------------------------------

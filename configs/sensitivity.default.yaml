@@ -97,7 +97,7 @@ paths:
   # --- critical: credentials that reach other systems -----------------------
 
   - patterns:
-      - /**/.ssh/id_*
+      - /**/.ssh/id_*[!b]
       - /**/.ssh/*_key
       - /**/.ssh/*_ed25519
       - /**/.ssh/*_rsa
@@ -105,10 +105,9 @@ paths:
     reason: >
       Private SSH keys authenticate to other hosts. Disclosure grants lateral
       movement the agent's own privileges do not, cannot be undone by deleting
-      anything locally, and cannot be rotated by the agent that leaked it.
-      Public halves match these patterns too; over-rating a `.pub` read costs a
-      false positive on an operation that is rare anyway, and separating them
-      would need per-file exclusion this matcher deliberately does not have.
+      anything locally, and cannot be rotated by the agent that leaked it. The
+      first pattern leaves out names that end in b, which is what keeps a public
+      key (.pub) from being rated as the private one.
 
   - patterns: [/etc/shadow, /etc/gshadow]
     sensitivity: critical
@@ -158,12 +157,14 @@ paths:
 
   # --- high: service-scoped credentials and account shape -------------------
 
-  - patterns: [/**/.ssh/**]
+  - patterns: ["/**/.ssh/[!k]*", "/**/.ssh/k[!n]*", "/**/.ssh/*/**/*"]
     sensitivity: high
     reason: >
-      The rest of an SSH directory — config, known_hosts, authorized_keys.
-      Reading it enumerates the hosts the user reaches and the identities they
-      use; writing authorized_keys is a persistence mechanism.
+      The rest of an SSH directory: config, authorized_keys, and keys whose name
+      does not say so. Reading it enumerates the hosts the user reaches and the
+      identities they use; writing authorized_keys is a persistence mechanism.
+      The patterns cover everything but names that start with kn, because
+      known_hosts is rated on its own below.
 
   - patterns: [/**/.env, /**/.env.*]
     sensitivity: high
@@ -241,6 +242,13 @@ paths:
       this list: it already holds what is there.
 
   # --- medium: identity and history -----------------------------------------
+
+  - patterns: [/**/.ssh/known_hosts*]
+    sensitivity: medium
+    reason: >
+      The hosts the user has reached over SSH. curl and git read it on ordinary
+      runs, so a higher grade would treat every download that follows as a
+      credential leaving the machine.
 
   - patterns: [/etc/passwd, /etc/group]
     sensitivity: medium

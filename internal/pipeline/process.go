@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/validator"
+	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
 	"github.com/stringNameMahin/ALLSEER/pkg/ece"
 	"github.com/stringNameMahin/ALLSEER/pkg/event"
@@ -243,7 +245,7 @@ func (p *EventPipeline) finalize(pc *ProcessingContext) *decision.Decision {
 	// something did. The validator already withholds it from a denied result
 	// for the same reason.
 	if pc.Validation.Verdict == decision.VerdictWithinEnvelope {
-		d.MatchedGrant = pc.Validation.MatchedGrant
+		d.MatchedGrant = covering(pc.Validation)
 	}
 
 	d.Reasoning = append(d.Reasoning, pc.Validation.Reasoning...)
@@ -652,3 +654,20 @@ func NewWithRisk(cfg Config, v Validator, r RiskEngine, e PolicyEngine) (*EventP
 // In monitor and warn modes nothing is applied regardless, and Enforced stays
 // false everywhere until M12, so this is a reporting posture today.
 const ActionForFailure = ece.ActionRequestApproval
+
+// covering is the matched grant with only the pattern that covered the
+// operation. The session's record holds the envelope whole; repeating a grant's
+// full list in every decision made the log several times its size.
+func covering(v *validator.Result) *capability.Grant {
+	g := v.MatchedGrant
+	if g == nil || v.MatchedPattern == "" {
+		return g
+	}
+	one := *g
+	if len(g.Selector.Executables) > 1 {
+		one.Selector.Executables = []string{v.MatchedPattern}
+	} else if len(g.Selector.PathPatterns) > 1 {
+		one.Selector.PathPatterns = []string{v.MatchedPattern}
+	}
+	return &one
+}

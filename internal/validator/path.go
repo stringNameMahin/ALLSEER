@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Path matching is the sharpest security surface in the system, so its rules
@@ -153,13 +154,45 @@ func containedBy(root, path string) bool {
 // MatchPath is Match as a free function, so the semantics can be exercised —
 // and fuzzed — without constructing a matcher.
 func MatchPath(pattern, path string) bool {
-	if ValidatePattern(pattern) != nil {
-		return false
+	segs, ok := resolvedSegments(path)
+	return ok && parsePattern(pattern).covers(segs)
+}
+
+// parsedPattern is a pattern in the form matching and precedence need it.
+type parsedPattern struct {
+	usable bool
+	segs   []string
+	score  pathScore
+}
+
+func (p *parsedPattern) covers(path []string) bool { return p.usable && matchSegments(p.segs, path) }
+
+// parsed remembers patterns. Every event is compared with every pattern of its
+// envelope, and parsing them again each time took half of the time a decision
+// took. Patterns come from envelopes and rules, never from what an agent does,
+// so there are few; the bound is for a daemon that runs for months.
+var (
+	parsed      sync.Map // string -> *parsedPattern
+	parsedCount atomic.Int64
+)
+
+const parsedMax = 1 << 14
+
+func parsePattern(pattern string) *parsedPattern {
+	if v, ok := parsed.Load(pattern); ok {
+		return v.(*parsedPattern)
 	}
-	if !IsResolved(path) {
-		return false
+	p := &parsedPattern{}
+	if ValidatePattern(pattern) == nil {
+		p.usable, p.segs = true, segments(normalize(pattern))
+		p.score = scoreSegments(p.segs)
 	}
-	return matchSegments(segments(normalize(pattern)), segments(normalize(path)))
+	if parsedCount.Add(1) > parsedMax {
+		parsed.Clear()
+		parsedCount.Store(1)
+	}
+	parsed.Store(pattern, p)
+	return p
 }
 
 // PatternSet is a set of path patterns with their segmentation precomputed.

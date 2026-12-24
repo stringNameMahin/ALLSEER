@@ -47,7 +47,7 @@ func TestEnforceContainsBlockAndApprovalButNotWarn(t *testing.T) {
 		{"medium-risk-departure", synth.Spec{Type: abi.EvtProcExec, Exec: &synth.Exec{Filename: "/home/dev/tools/fmt"}}},
 		{"indeterminate-low-risk", synth.Spec{Type: abi.EvtNetConnect, Ret: 0,
 			Net: &synth.Net{Family: 2, DestAddr: netip.MustParseAddr("142.250.80.17"), DestPort: 443}}},
-		{"workspace-escape-read", read("/etc/hostname")},
+		{"workspace-escape-read", read("/srv/notes.txt")},
 	}
 	for i, w := range warns {
 		r.feed(t, sid, w.spec)

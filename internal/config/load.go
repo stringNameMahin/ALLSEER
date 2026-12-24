@@ -36,7 +36,7 @@ func Defaults() *Config {
 		Telemetry: telemetry.Config{
 			ObjectPath:       "/usr/lib/allseer/allseer.bpf.o",
 			RingBufferSize:   16 << 20,
-			EventChannelSize: 16384,
+			EventChannelSize: 65536,
 			FailClosedOnDrop: true,
 		},
 		Intent: IntentConfig{
