@@ -1039,7 +1039,7 @@ func TestDaemonRefusesToGovernWhenTheOpenProbeIsMissing(t *testing.T) {
 	}
 	socket := filepath.Join(e.dir, fmt.Sprintf("refuse-%d.sock", time.Now().UnixNano()))
 	cmd := exec.Command(filepath.Join(e.bin, "allseerd"),
-		"--config", cfg, "--socket", socket, "--object", e.object, "--mode", "enforce",
+		"--config", cfg, "--socket", socket, "--object", e.object, "--mode", "enforce", "--cgroup-base", e.cgroups,
 		"--audit", filepath.Join(e.dir, fmt.Sprintf("refuse-%d.jsonl", time.Now().UnixNano())),
 		"--rules", filepath.Join(e.repo, "configs/rules.default.yaml"),
 		"--sensitivity", filepath.Join(e.repo, "configs/sensitivity.default.yaml"))

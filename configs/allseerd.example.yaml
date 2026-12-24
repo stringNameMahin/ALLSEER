@@ -18,6 +18,11 @@ daemon:
   socket_mode: 0660
   state_dir: /var/lib/allseer
   max_concurrent_sessions: 8
+  # One user's share of those. Root is not bound by it.
+  max_sessions_per_user: 4
+  # A session whose agent has not started by then is ended. This is how long
+  # the envelope approval prompt can wait.
+  unstarted_session_ttl: 10m
   shutdown_grace: 30s
   # eBPF loading needs CAP_BPF and CAP_SYS_ADMIN; steady-state operation does
   # not. Keeping them after attach is an unnecessary standing risk.

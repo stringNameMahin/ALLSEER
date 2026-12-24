@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -111,10 +112,20 @@ func run(args []string) int {
 	}
 	agentPath, _ = filepath.Abs(agentPath)
 
-	ctx := context.Background()
+	// A signal before the agent is released cancels the launch, and the
+	// session with it. Without this, Ctrl-C at the approval prompt would kill
+	// the shim and leave the session holding a slot.
+	ctx, interrupt := context.WithCancel(context.Background())
+	defer interrupt()
+	sig := newInterrupts(interrupt)
+	defer sig.stop()
+
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	client, err := ipc.Dial(dialCtx, *socket)
 	cancel()
+	if code, ok := sig.aborted(); ok {
+		return code
+	}
 	if err != nil {
 		return fail("the governance daemon is not reachable (%v); refusing to launch the agent ungoverned", err)
 	}
@@ -123,10 +134,16 @@ func run(args []string) int {
 		Prompt: text, WorkspaceRoot: ws, Mode: policy.Mode(*mode),
 		AgentIdentity: filepath.Base(agentPath), Workspace: gatherWorkspace(ws),
 	})
+	if code, ok := sig.aborted(); ok {
+		// A session the daemon made before the reply was lost expires on its
+		// own; its id never reached us.
+		return code
+	}
 	if err != nil {
 		return fail("creating the session: %v", err)
 	}
 	sid := resp.SessionID
+	abandon := func(why string) { cancelSession(client, sid, why) }
 	printEnvelope(resp, *quiet)
 
 	if resp.RequiresApproval {
@@ -135,12 +152,20 @@ func run(args []string) int {
 			note("envelope approved by --yes")
 		} else {
 			ok, err = askTTY(ctx, "Approve this envelope and launch the agent? [y/N] ")
+			if code, interrupted := sig.aborted(); interrupted {
+				abandon("interrupted at the approval prompt")
+				return code
+			}
 			if err != nil {
-				_ = client.ApproveEnvelope(ctx, ipc.ApproveEnvelopeRequest{SessionID: sid, Approved: false, Reason: "no terminal to approve on"})
+				abandon("no terminal to approve on")
 				return fail("approval needs a terminal or --yes: %v", err)
 			}
 		}
 		if err := client.ApproveEnvelope(ctx, ipc.ApproveEnvelopeRequest{SessionID: sid, Approved: ok}); err != nil {
+			abandon("recording the approval failed")
+			if code, interrupted := sig.aborted(); interrupted {
+				return code
+			}
 			return fail("recording approval: %v", err)
 		}
 		if !ok {
@@ -148,38 +173,53 @@ func run(args []string) int {
 			return exitNotLaunched
 		}
 	}
+	if code, ok := sig.aborted(); ok {
+		abandon("interrupted before the agent started")
+		return code
+	}
 
 	self, err := os.Executable()
 	if err != nil {
+		abandon("the shim could not locate itself")
 		return fail("locating the shim binary: %v", err)
 	}
 	gateR, gateW, err := os.Pipe()
 	if err != nil {
+		abandon("the shim could not create its launch pipe")
 		return fail("%v", err)
 	}
 	child := exec.Command(self, append([]string{holdArg, "--", agentPath}, agent...)...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.ExtraFiles = []*os.File{gateR}
 	if err := child.Start(); err != nil {
+		_ = gateW.Close()
+		abandon("the agent launcher did not start")
 		return fail("starting the agent launcher: %v", err)
 	}
 	_ = gateR.Close()
-
-	if err := client.StartSession(ctx, sid, int32(child.Process.Pid)); err != nil {
+	// stopChild ends the held launcher. It has run no agent code: without
+	// the release byte it exits on its own.
+	stopChild := func() {
 		_ = gateW.Close()
+		_ = child.Process.Kill()
 		_ = child.Wait()
-		return fail("the daemon could not govern the agent (%v); it was not launched", err)
 	}
 
-	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	go func() {
-		for s := range sigs {
-			if s != syscall.SIGINT {
-				_ = child.Process.Signal(s)
-			}
+	if err := client.StartSession(ctx, sid, int32(child.Process.Pid)); err != nil {
+		stopChild()
+		abandon("the session could not be started")
+		if code, ok := sig.aborted(); ok {
+			return code
 		}
-	}()
+		return fail("the daemon could not govern the agent (%v); it was not launched", err)
+	}
+	// From here on signals go to the agent. A signal that arrived first
+	// still cancels the launch.
+	if code, ok := sig.release(child.Process); ok {
+		stopChild()
+		abandon("interrupted before the agent started")
+		return code
+	}
 
 	approvalsCtx, stopApprovals := context.WithCancel(ctx)
 	var lost atomic.Pointer[string]
@@ -191,13 +231,15 @@ func run(args []string) int {
 
 	if _, err := gateW.Write([]byte{'g'}); err != nil {
 		stopApprovals()
+		stopChild()
+		abandon("the agent could not be released")
 		return fail("releasing the agent: %v", err)
 	}
 	_ = gateW.Close()
 
 	code := exitCode(child.Wait())
 	stopApprovals()
-	signal.Stop(sigs)
+	sig.stop()
 
 	// Nothing to report the end to, and the agent was stopped because of it.
 	if why := lost.Load(); why != nil {
@@ -213,6 +255,98 @@ func run(args []string) int {
 	}
 	printOutcome(s)
 	return code
+}
+
+// interrupts tracks the shim's signals. Before release a signal cancels the
+// launch; after it, the signal is passed on to the agent. SIGINT is not
+// passed on: the terminal already sent it to the agent's process group.
+type interrupts struct {
+	ch     chan os.Signal
+	cancel context.CancelFunc
+
+	mu       sync.Mutex
+	released bool
+	caught   os.Signal
+	child    *os.Process
+	stopped  bool
+}
+
+func newInterrupts(cancel context.CancelFunc) *interrupts {
+	in := &interrupts{ch: make(chan os.Signal, 4), cancel: cancel}
+	signal.Notify(in.ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	go in.loop()
+	return in
+}
+
+func (in *interrupts) loop() {
+	for s := range in.ch {
+		in.mu.Lock()
+		if in.released {
+			p := in.child
+			in.mu.Unlock()
+			if s != syscall.SIGINT && p != nil {
+				_ = p.Signal(s)
+			}
+			continue
+		}
+		if in.caught == nil {
+			in.caught = s
+		}
+		in.mu.Unlock()
+		in.cancel()
+	}
+}
+
+// aborted reports whether a signal cancelled the launch, and the exit code
+// to leave with.
+func (in *interrupts) aborted() (int, bool) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.code()
+}
+
+// release hands signals over to the agent's launcher. It reports a signal
+// that arrived before it instead.
+func (in *interrupts) release(p *os.Process) (int, bool) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if code, ok := in.code(); ok {
+		return code, true
+	}
+	in.released, in.child = true, p
+	return 0, false
+}
+
+// code is aborted without the lock. Caller holds mu.
+func (in *interrupts) code() (int, bool) {
+	if in.caught == nil {
+		return 0, false
+	}
+	note("interrupted by %v; the agent was not launched", in.caught)
+	if s, ok := in.caught.(syscall.Signal); ok {
+		return 128 + int(s), true
+	}
+	return exitNotLaunched, true
+}
+
+func (in *interrupts) stop() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if !in.stopped {
+		in.stopped = true
+		signal.Stop(in.ch)
+		close(in.ch)
+	}
+}
+
+// cancelSession ends a session whose agent will not run, so it does not hold
+// a slot until it expires.
+func cancelSession(c *ipc.SocketClient, sid, why string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.CancelSession(ctx, sid, why); err != nil {
+		note("cancelling session %s: %v", sid, err)
+	}
 }
 
 func exitCode(err error) int {

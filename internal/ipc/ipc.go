@@ -58,6 +58,10 @@ type Client interface {
 	// summary.
 	EndSession(ctx context.Context, sessionID string, exitCode int) (*session.Session, error)
 
+	// CancelSession ends a session its owner no longer wants: one whose agent
+	// never started, or a running one, whose process tree is killed.
+	CancelSession(ctx context.Context, sessionID, reason string) (*session.Session, error)
+
 	// --- Inspection ---------------------------------------------------------
 
 	GetSession(ctx context.Context, sessionID string) (*session.Session, error)
@@ -280,6 +284,12 @@ type EndSessionRequest struct {
 	ExitCode  int    `json:"exit_code"`
 }
 
+// CancelSessionRequest ends a session before its agent finishes.
+type CancelSessionRequest struct {
+	SessionID string `json:"session_id"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 // SessionRequest names one session.
 type SessionRequest struct {
 	SessionID string `json:"session_id"`
@@ -308,6 +318,8 @@ const (
 	ErrCodePermissionDenied ErrorCode = "permission_denied"
 	ErrCodeVersionMismatch  ErrorCode = "version_mismatch"
 	ErrCodeInternal         ErrorCode = "internal"
+	// ErrCodeBusy means a limit was reached; the same call can succeed later.
+	ErrCodeBusy ErrorCode = "busy"
 )
 
 // TODO(ipc): choose the wire format. Leaning newline-delimited JSON over the

@@ -48,6 +48,14 @@ type DaemonConfig struct {
 	MaxConcurrentSessions int           `json:"max_concurrent_sessions" yaml:"max_concurrent_sessions"`
 	ShutdownGrace         time.Duration `json:"shutdown_grace" yaml:"shutdown_grace"`
 
+	// MaxSessionsPerUser bounds one user's live sessions, so no one user can
+	// hold every slot. Root is not bound by it.
+	MaxSessionsPerUser int `json:"max_sessions_per_user" yaml:"max_sessions_per_user"`
+
+	// UnstartedSessionTTL is how long a session may wait for its agent to be
+	// started before it is ended. It covers the envelope approval prompt.
+	UnstartedSessionTTL time.Duration `json:"unstarted_session_ttl" yaml:"unstarted_session_ttl"`
+
 	// DropPrivileges lowers privileges after eBPF programs are loaded. Loading
 	// needs CAP_BPF and CAP_SYS_ADMIN; steady-state operation does not, and
 	// keeping them is a standing risk for nothing.

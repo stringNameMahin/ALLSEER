@@ -31,17 +31,87 @@ type Handler interface {
 	Stream(ctx context.Context, peer Peer, method string, params json.RawMessage, send func(any) error) error
 }
 
+// Connection limits. Any local user can connect, so without them one user
+// could hold every slot, or the daemon's memory, with idle connections.
+const (
+	DefaultMaxConns       = 256
+	DefaultMaxConnsPerUID = 32
+	firstLineTimeout      = 5 * time.Second
+	maxAcceptBackoff      = time.Second
+)
+
+// StreamChecker is implemented by a Handler that can refuse a stream before
+// it is acknowledged. The refusal then reaches the client as an error, not as
+// a feed that opens and closes with nothing in it.
+type StreamChecker interface {
+	CheckStream(ctx context.Context, peer Peer, method string, params json.RawMessage) error
+}
+
 // SocketServer serves Handler on a Unix socket.
 type SocketServer struct {
 	Path    string
 	Mode    os.FileMode
 	Handler Handler
 
-	mu     sync.Mutex
-	ln     net.Listener
-	conns  map[net.Conn]context.CancelFunc
-	wg     sync.WaitGroup
-	closed bool
+	// MaxConns bounds the open connections of callers other than root, and
+	// MaxConnsPerUID those of one user. Zero means the defaults. Root is not
+	// counted, so the operator can always reach the daemon.
+	MaxConns       int
+	MaxConnsPerUID int
+
+	mu      sync.Mutex
+	ln      net.Listener
+	conns   map[net.Conn]context.CancelFunc
+	wg      sync.WaitGroup
+	closed  bool
+	open    int
+	byUID   map[uint32]int
+	refused uint64
+}
+
+// Refused returns how many connections were turned away at a limit.
+func (s *SocketServer) Refused() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused
+}
+
+// admit takes a connection slot for peer, or reports that none is free.
+func (s *SocketServer) admit(peer Peer) bool {
+	if peer.Root() {
+		return true
+	}
+	total, per := s.MaxConns, s.MaxConnsPerUID
+	if total <= 0 {
+		total = DefaultMaxConns
+	}
+	if per <= 0 {
+		per = DefaultMaxConnsPerUID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.open >= total || s.byUID[peer.UID] >= per {
+		s.refused++
+		return false
+	}
+	if s.byUID == nil {
+		s.byUID = make(map[uint32]int)
+	}
+	s.open++
+	s.byUID[peer.UID]++
+	return true
+}
+
+func (s *SocketServer) release(peer Peer) {
+	if peer.Root() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open--
+	if s.byUID[peer.UID]--; s.byUID[peer.UID] <= 0 {
+		delete(s.byUID, peer.UID)
+	}
 }
 
 var _ Server = (*SocketServer)(nil)
@@ -94,6 +164,7 @@ func (s *SocketServer) Serve(ctx context.Context) error {
 		_ = s.Shutdown(context.Background())
 	}()
 
+	var backoff time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -106,8 +177,16 @@ func (s *SocketServer) Serve(ctx context.Context) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
+			// Out of descriptors, most likely. Retrying at once would spin.
+			backoff = min(max(2*backoff, 5*time.Millisecond), maxAcceptBackoff)
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil
+			}
 			continue
 		}
+		backoff = 0
 		cctx, cancel := context.WithCancel(ctx)
 		s.mu.Lock()
 		if s.closed {
@@ -163,13 +242,22 @@ func (s *SocketServer) serveConn(ctx context.Context, cancel context.CancelFunc,
 
 	peer, err := peerOf(c)
 	if err != nil {
+		_ = c.SetWriteDeadline(time.Now().Add(time.Second))
 		_ = writeJSON(c, response{Error: Errorf(ErrCodePermissionDenied, "cannot identify the caller: %v", err)})
 		return
 	}
+	// Refused before anything is read, so a refused caller costs no buffer.
+	if !s.admit(peer) {
+		_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+		_ = writeJSON(c, response{Error: Errorf(ErrCodeBusy,
+			"too many open connections from uid %d; close some and retry", peer.UID)})
+		return
+	}
+	defer s.release(peer)
 
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(firstLineTimeout))
 	r := newReader(c)
-	line, err := readLine(r)
+	line, err := readLimited(r, maxRequest)
 	if err != nil {
 		return
 	}
@@ -187,6 +275,13 @@ func (s *SocketServer) serveConn(ctx context.Context, cancel context.CancelFunc,
 	}
 
 	if IsStream(req.Method) {
+		if sc, ok := s.Handler.(StreamChecker); ok {
+			if err := sc.CheckStream(ctx, peer, req.Method, req.Params); err != nil {
+				_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				_ = writeJSON(c, response{Error: AsError(err)})
+				return
+			}
+		}
 		// The client sends nothing more; a read returning means it went away.
 		go func() {
 			_, _ = r.ReadByte()

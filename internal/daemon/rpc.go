@@ -63,6 +63,15 @@ func (d *Daemon) Call(ctx context.Context, peer ipc.Peer, method string, params 
 			return nil, err
 		}
 		return d.endSession(ctx, peer, req)
+	case ipc.MethodCancelSession:
+		var req ipc.CancelSessionRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		if err := d.ungoverned(peer, method); err != nil {
+			return nil, err
+		}
+		return d.cancelSession(ctx, peer, req)
 	case ipc.MethodGetSession:
 		var req ipc.SessionRequest
 		if err := decode(params, &req); err != nil {
@@ -142,6 +151,31 @@ func (d *Daemon) Call(ctx context.Context, peer ipc.Peer, method string, params 
 	return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown method %q", method)
 }
 
+var _ ipc.StreamChecker = (*Daemon)(nil)
+
+// CheckStream implements ipc.StreamChecker. Stream checks the same again.
+func (d *Daemon) CheckStream(_ context.Context, peer ipc.Peer, method string, params json.RawMessage) error {
+	switch method {
+	case ipc.MethodStreamDecisions:
+		var req ipc.SessionRequest
+		if len(params) > 0 {
+			if err := decode(params, &req); err != nil {
+				return err
+			}
+		}
+		if err := d.ungoverned(peer, method); err != nil {
+			return err
+		}
+		if req.SessionID != "" {
+			return d.authorize(peer, req.SessionID)
+		}
+		return nil
+	case ipc.MethodStreamApprovals:
+		return d.ungoverned(peer, method)
+	}
+	return ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown stream %q", method)
+}
+
 // Stream implements ipc.Handler.
 func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, params json.RawMessage, send func(any) error) error {
 	switch method {
@@ -152,17 +186,20 @@ func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, param
 				return err
 			}
 		}
+		// A governed agent watching its own decisions would learn what is
+		// flagged, and could shape what it does next around it.
+		if err := d.ungoverned(peer, method); err != nil {
+			return err
+		}
 		if req.SessionID != "" {
 			if err := d.authorize(peer, req.SessionID); err != nil {
 				return err
 			}
 		}
-		id, ch := d.hub.subscribe(func(dec decision.Decision) bool {
-			if req.SessionID != "" {
-				return dec.SessionID == req.SessionID
-			}
-			return d.authorize(peer, dec.SessionID) == nil
-		})
+		id, ch, err := d.hub.subscribe(peer, req.SessionID)
+		if err != nil {
+			return err
+		}
 		defer d.hub.unsubscribe(id)
 		for {
 			select {
@@ -178,6 +215,9 @@ func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, param
 			}
 		}
 	case ipc.MethodStreamApprovals:
+		if err := d.ungoverned(peer, method); err != nil {
+			return err
+		}
 		id, ch := d.approvals.subscribe()
 		defer d.approvals.unsubscribe(id)
 		for _, req := range d.approvals.list(func(sid string) bool { return d.authorize(peer, sid) == nil }) {
@@ -284,6 +324,69 @@ func (d *Daemon) authorize(peer ipc.Peer, sid string) error {
 	return ipc.Errorf(ipc.ErrCodePermissionDenied, "session %q belongs to another user", sid)
 }
 
+// liveCounts returns how many sessions are live, and how many of them uid
+// owns.
+func (d *Daemon) liveCounts(uid uint32) (total, mine int) {
+	list, _ := d.manager.List(context.Background(), session.Filter{})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, s := range list {
+		if session.IsTerminal(s.State) {
+			continue
+		}
+		total++
+		if info := d.sessions[s.ID]; info != nil && info.owner.UID == uid {
+			mine++
+		}
+	}
+	return total, mine
+}
+
+// reserveSlot holds a place under the session caps while a session is being
+// created. The count and the reservation are taken under one lock, and the
+// reservation is held until the manager has the session, so concurrent
+// creates cannot pass the check together. The returned func releases it.
+func (d *Daemon) reserveSlot(peer ipc.Peer) (func(), error) {
+	d.slots.Lock()
+	defer d.slots.Unlock()
+	total, mine := d.liveCounts(peer.UID)
+	total += d.creating
+	mine += d.creatingBy[peer.UID]
+	if limit := d.cfg.Daemon.MaxConcurrentSessions; total >= limit {
+		return nil, ipc.Errorf(ipc.ErrCodeBusy, "the daemon is at its limit of %d live sessions", limit)
+	}
+	if per := d.perUserLimit(); !peer.Root() && mine >= per {
+		return nil, ipc.Errorf(ipc.ErrCodeBusy,
+			"uid %d is at its limit of %d live sessions; end one or cancel it with allseerctl cancel", peer.UID, per)
+	}
+	d.creating++
+	d.creatingBy[peer.UID]++
+	return func() {
+		d.slots.Lock()
+		defer d.slots.Unlock()
+		d.creating--
+		if d.creatingBy[peer.UID]--; d.creatingBy[peer.UID] <= 0 {
+			delete(d.creatingBy, peer.UID)
+		}
+	}, nil
+}
+
+func (d *Daemon) perUserLimit() int {
+	if n := d.cfg.Daemon.MaxSessionsPerUser; n > 0 {
+		return n
+	}
+	return d.cfg.Daemon.MaxConcurrentSessions
+}
+
+// abandon ends a session that will not run, for a step that failed after it
+// was created. Left alone it would hold a slot, and an approved envelope,
+// until it expired.
+func (d *Daemon) abandon(ctx context.Context, sid string, result session.State, reason string) {
+	if err := d.onLoop(ctx, func() { d.failSessionAs(ctx, sid, result, reason) }); err != nil {
+		d.log.Warn("ending an abandoned session", "session", sid, "err", err)
+	}
+}
+
 func (d *Daemon) activeCount() int {
 	n := 0
 	list, _ := d.manager.List(context.Background(), session.Filter{})
@@ -319,9 +422,11 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	if req.Mode != "" && !config.ValidMode(req.Mode) {
 		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown mode %q", req.Mode)
 	}
-	if d.activeCount() >= d.cfg.Daemon.MaxConcurrentSessions {
-		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "the daemon is at its limit of %d live sessions", d.cfg.Daemon.MaxConcurrentSessions)
+	release, err := d.reserveSlot(peer)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 	// Enforce runs with nobody watching, so the degraded-telemetry warning
 	// would reach no one and the session would read as fully governed.
 	// Interactive and monitor sessions still run, and warn.
@@ -387,12 +492,16 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 		return nil, err
 	}
 	d.mu.Lock()
-	d.sessions[sid] = &sessionInfo{owner: peer}
+	d.sessions[sid] = &sessionInfo{owner: peer, created: d.now()}
 	d.mu.Unlock()
 	if err := d.manager.Seal(ctx, sid); err != nil {
+		d.abandon(ctx, sid, session.StateFailed, "sealing the envelope: "+err.Error())
 		return nil, err
 	}
-	s, _ := d.manager.Get(ctx, sid)
+	s, err := d.manager.Get(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
 
 	warnings := res.Warnings
 	if req.Mode != "" && mode != req.Mode {
@@ -459,35 +568,42 @@ func (d *Daemon) startSession(ctx context.Context, peer ipc.Peer, req ipc.StartS
 		}
 		return ipc.Errorf(ipc.ErrCodeAlreadyStarted, "session %q is %s", req.SessionID, s.State)
 	}
+	// An envelope is approved for one launch. A refused start ends the
+	// session, so the approved envelope cannot be bound to another process
+	// later.
+	refused := func(e *ipc.Error) error {
+		d.abandon(ctx, req.SessionID, session.StateFailed, "the agent was not started: "+e.Message)
+		return e
+	}
 	if err := d.sealer.Verify(s.Envelope); err != nil {
-		return ipc.Errorf(ipc.ErrCodePermissionDenied, "refusing to enforce: %v", err)
+		return refused(ipc.Errorf(ipc.ErrCodePermissionDenied, "refusing to enforce: %v", err))
 	}
 	ppid, uid, err := d.host.Process(req.RootPID)
 	if err != nil {
-		return ipc.Errorf(ipc.ErrCodeInvalidRequest, "root pid %d: %v", req.RootPID, err)
+		return refused(ipc.Errorf(ipc.ErrCodeInvalidRequest, "root pid %d: %v", req.RootPID, err))
 	}
 	if ppid != peer.PID {
-		return ipc.Errorf(ipc.ErrCodePermissionDenied, "pid %d is not a child of the caller", req.RootPID)
+		return refused(ipc.Errorf(ipc.ErrCodePermissionDenied, "pid %d is not a child of the caller", req.RootPID))
 	}
 	if !peer.Root() && uid != peer.UID {
-		return ipc.Errorf(ipc.ErrCodePermissionDenied, "pid %d belongs to another user", req.RootPID)
+		return refused(ipc.Errorf(ipc.ErrCodePermissionDenied, "pid %d belongs to another user", req.RootPID))
 	}
 	// A process already inside a session cgroup must not be moved into a
 	// second one. Adopting it would take it out of the scope its owner
 	// approved, and out of reach of that session's containment.
 	if holder, governed, err := d.groups.Governed(req.RootPID); err != nil {
 		d.refuse(ipc.MethodStartSession, peer, "", fmt.Sprintf("root pid %d could not be located: %v", req.RootPID, err))
-		return ipc.Errorf(ipc.ErrCodePermissionDenied,
-			"refusing to adopt pid %d: it could not be located (%v)", req.RootPID, err)
+		return refused(ipc.Errorf(ipc.ErrCodePermissionDenied,
+			"refusing to adopt pid %d: it could not be located (%v)", req.RootPID, err))
 	} else if governed {
 		d.refuse(ipc.MethodStartSession, peer, holder, fmt.Sprintf("root pid %d is already governed", req.RootPID))
-		return ipc.Errorf(ipc.ErrCodePermissionDenied,
-			"refusing to adopt pid %d: it is already governed by another session", req.RootPID)
+		return refused(ipc.Errorf(ipc.ErrCodePermissionDenied,
+			"refusing to adopt pid %d: it is already governed by another session", req.RootPID))
 	}
 
 	g, err := d.groups.Create(req.SessionID)
 	if err != nil {
-		return ipc.Errorf(ipc.ErrCodeTelemetryFailed, "creating the session cgroup: %v", err)
+		return refused(ipc.Errorf(ipc.ErrCodeTelemetryFailed, "creating the session cgroup: %v", err))
 	}
 	fail := func(stage string, err error) error {
 		_ = d.tel.DetachSession(ctx, req.SessionID)
@@ -548,6 +664,46 @@ func (d *Daemon) endSession(ctx context.Context, peer ipc.Peer, req ipc.EndSessi
 			return nil, err
 		}
 	}
+	return d.manager.Get(ctx, req.SessionID)
+}
+
+// cancelSession ends a session at its owner's request. One whose agent never
+// started is terminated as it stands; a running one has its process tree
+// killed, after the events already in the ring are processed.
+func (d *Daemon) cancelSession(ctx context.Context, peer ipc.Peer, req ipc.CancelSessionRequest) (*session.Session, error) {
+	if err := d.authorize(peer, req.SessionID); err != nil {
+		return nil, err
+	}
+	s, err := d.manager.Get(ctx, req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session.IsTerminal(s.State) {
+		return s, nil
+	}
+	reason := "cancelled by " + d.host.UserName(peer.UID)
+	if req.Reason != "" {
+		reason += ": " + req.Reason
+	}
+	if s.State == session.StateActive || s.State == session.StateSuspended {
+		d.mu.Lock()
+		if info := d.sessions[req.SessionID]; info != nil {
+			info.ending = true
+		}
+		d.mu.Unlock()
+		select {
+		case <-time.After(d.settle):
+		case <-ctx.Done():
+		}
+	} else {
+		reason += " (before the agent started)"
+	}
+	if err := d.onLoop(ctx, func() {
+		d.failSessionAs(ctx, req.SessionID, session.StateTerminated, reason)
+	}); err != nil {
+		return nil, err
+	}
+	d.log.Info("session cancelled", "session", req.SessionID, "by", peer.UID, "reason", reason)
 	return d.manager.Get(ctx, req.SessionID)
 }
 

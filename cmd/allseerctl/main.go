@@ -65,6 +65,7 @@ func commands() []command {
 		{"status", "Daemon health, probe coverage and enforcer capabilities", runStatus},
 		{"sessions", "List governed sessions", runSessions},
 		{"session", "Show one session and its outcome", runSession},
+		{"cancel", "End a session: one never started, or a running one, whose agent is killed", runCancel},
 		{"envelope", "Show the envelope governing a session", runEnvelope},
 		{"watch", "Stream live decisions", runWatch},
 		{"approvals", "List pending runtime approvals", runApprovals},

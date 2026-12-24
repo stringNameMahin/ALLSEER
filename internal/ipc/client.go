@@ -168,6 +168,12 @@ func (c *SocketClient) EndSession(ctx context.Context, sessionID string, exitCod
 	return &out, c.call(ctx, MethodEndSession, EndSessionRequest{SessionID: sessionID, ExitCode: exitCode}, &out)
 }
 
+// CancelSession implements Client.
+func (c *SocketClient) CancelSession(ctx context.Context, sessionID, reason string) (*session.Session, error) {
+	var out session.Session
+	return &out, c.call(ctx, MethodCancelSession, CancelSessionRequest{SessionID: sessionID, Reason: reason}, &out)
+}
+
 // GetSession implements Client.
 func (c *SocketClient) GetSession(ctx context.Context, sessionID string) (*session.Session, error) {
 	var out session.Session

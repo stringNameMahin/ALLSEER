@@ -29,6 +29,8 @@ func Defaults() *Config {
 			SocketMode:            0o666,
 			StateDir:              "/var/lib/allseer",
 			MaxConcurrentSessions: 8,
+			MaxSessionsPerUser:    4,
+			UnstartedSessionTTL:   10 * time.Minute,
 			ShutdownGrace:         30 * time.Second,
 		},
 		Telemetry: telemetry.Config{
@@ -119,6 +121,12 @@ func Validate(c *Config) []Issue {
 	}
 	if c.Daemon.MaxConcurrentSessions <= 0 {
 		fatal("daemon.max_concurrent_sessions", "must be positive")
+	}
+	if c.Daemon.MaxSessionsPerUser <= 0 {
+		fatal("daemon.max_sessions_per_user", "must be positive")
+	}
+	if c.Daemon.UnstartedSessionTTL <= 0 {
+		fatal("daemon.unstarted_session_ttl", "must be positive")
 	}
 	if c.Telemetry.ObjectPath == "" {
 		fatal("telemetry.object_path", "is required")

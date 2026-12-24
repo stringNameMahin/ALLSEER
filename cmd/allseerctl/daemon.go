@@ -194,6 +194,28 @@ func runSession(args []string) int {
 	return 0
 }
 
+// runCancel ends a session. Run from inside a governed session it is refused:
+// an agent cannot end the session that governs it.
+func runCancel(args []string) int {
+	f := newDaemonFlags("cancel", "cancel [-json] <session-id> [reason]")
+	if f.fs.Parse(args) != nil {
+		return 2
+	}
+	if f.fs.NArg() < 1 {
+		f.fs.Usage()
+		return 2
+	}
+	s, err := f.client().CancelSession(context.Background(), f.fs.Arg(0), strings.Join(f.fs.Args()[1:], " "))
+	if err != nil {
+		return die("%v", err)
+	}
+	if *f.asJSON {
+		return printJSONValue(s)
+	}
+	fmt.Printf("session %s %s: %s\n", s.ID, s.State, s.Outcome.Reason)
+	return 0
+}
+
 func runEnvelope(args []string) int {
 	f := newDaemonFlags("envelope", "envelope [-json] <session-id>")
 	if f.fs.Parse(args) != nil {

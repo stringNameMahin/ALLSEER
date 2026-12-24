@@ -20,7 +20,12 @@ import (
 // mismatch before reading params, so an old client never has a new request
 // half-understood.
 
-const maxLine = 4 << 20
+// maxLine bounds a response. maxRequest bounds a request, which is read by a
+// daemon any local user can connect to, so it is kept smaller.
+const (
+	maxLine    = 4 << 20
+	maxRequest = 1 << 20
+)
 
 type request struct {
 	Protocol string          `json:"protocol"`
@@ -40,6 +45,7 @@ const (
 	MethodApproveEnvelope  = "ApproveEnvelope"
 	MethodStartSession     = "StartSession"
 	MethodEndSession       = "EndSession"
+	MethodCancelSession    = "CancelSession"
 	MethodGetSession       = "GetSession"
 	MethodListSessions     = "ListSessions"
 	MethodGetEnvelope      = "GetEnvelope"
@@ -61,7 +67,9 @@ func IsStream(method string) bool {
 
 func newReader(r io.Reader) *bufio.Reader { return bufio.NewReaderSize(r, 64<<10) }
 
-func readLine(r *bufio.Reader) ([]byte, error) {
+func readLine(r *bufio.Reader) ([]byte, error) { return readLimited(r, maxLine) }
+
+func readLimited(r *bufio.Reader, limit int) ([]byte, error) {
 	var out []byte
 	for {
 		chunk, isPrefix, err := r.ReadLine()
@@ -69,7 +77,7 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 			return nil, err
 		}
 		out = append(out, chunk...)
-		if len(out) > maxLine {
+		if len(out) > limit {
 			return nil, errors.New("ipc: message exceeds the size limit")
 		}
 		if !isPrefix {

@@ -121,6 +121,7 @@ type Options struct {
 type sessionInfo struct {
 	owner      ipc.Peer
 	group      SessionGroup
+	created    time.Time
 	emptySince time.Time
 	ending     bool
 }
@@ -161,6 +162,13 @@ type Daemon struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sessionInfo
+
+	// slots guards creating and creatingBy: the sessions being created now,
+	// counted against the caps until the manager holds them. Never taken
+	// while holding mu.
+	slots      sync.Mutex
+	creating   int
+	creatingBy map[uint32]int
 
 	// leftovers names the session cgroups an earlier daemon left behind that
 	// still exist. Guarded by mu.
@@ -244,6 +252,8 @@ func New(o Options) (*Daemon, error) {
 		started:   now(),
 		sessions:  make(map[string]*sessionInfo),
 		leftovers: make(map[string]bool),
+
+		creatingBy: make(map[uint32]int),
 	}
 	d.manager = session.NewManager(session.ManagerConfig{
 		RequireApproval: o.Config.Envelope.RequireApproval,
@@ -296,8 +306,19 @@ func (d *Daemon) emit(ctx context.Context, dec decision.Decision) error {
 		d.mu.Unlock()
 		d.log.Error("audit write failed", "session", dec.SessionID, "decision", dec.ID, "err", err)
 	}
-	d.hub.publish(dec)
+	owner, known := d.ownerOf(dec.SessionID)
+	d.hub.publish(dec, owner, known)
 	return err
+}
+
+// ownerOf returns the UID that owns a session.
+func (d *Daemon) ownerOf(sid string) (uint32, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if info := d.sessions[sid]; info != nil {
+		return info.owner.UID, true
+	}
+	return 0, false
 }
 
 // record writes a session-level record. A failed write is counted and logged
@@ -431,13 +452,22 @@ func (d *Daemon) Shutdown(ctx context.Context) {
 }
 
 // reapOrphans ends active sessions whose process tree has been empty for
-// longer than the shim's grace, for a shim that died without ending them.
+// longer than the shim's grace, for a shim that died without ending them, and
+// sessions whose agent was never started in time. An unstarted session holds
+// a slot under the caps and an approved envelope nobody is using.
 func (d *Daemon) reapOrphans(ctx context.Context) {
 	now := d.now()
+	ttl := d.unstartedTTL()
 	d.mu.Lock()
-	var due []string
+	var due, stale []string
 	for sid, info := range d.sessions {
-		if info.group == nil || info.ending {
+		if info.ending {
+			continue
+		}
+		if info.group == nil {
+			if !info.created.IsZero() && now.Sub(info.created) >= ttl {
+				stale = append(stale, sid)
+			}
 			continue
 		}
 		pop, err := info.group.Populated()
@@ -460,6 +490,21 @@ func (d *Daemon) reapOrphans(ctx context.Context) {
 			d.finish(ctx, sid, session.StateCompleted, "process tree exited and no shim ended the session")
 		}
 	}
+	for _, sid := range stale {
+		s, err := d.manager.Get(ctx, sid)
+		if err != nil || session.IsTerminal(s.State) || s.State == session.StateActive || s.State == session.StateSuspended {
+			continue
+		}
+		d.finish(ctx, sid, session.StateTerminated,
+			fmt.Sprintf("the agent was not started within %s of the session being created", ttl))
+	}
+}
+
+func (d *Daemon) unstartedTTL() time.Duration {
+	if t := d.cfg.Daemon.UnstartedSessionTTL; t > 0 {
+		return t
+	}
+	return 10 * time.Minute
 }
 
 // observableCatalog is the catalog an envelope is generated against: the
