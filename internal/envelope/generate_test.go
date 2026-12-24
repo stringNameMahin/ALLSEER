@@ -285,3 +285,47 @@ func TestRenamesAreGrantedWhereTheTaskMayWrite(t *testing.T) {
 		}
 	}
 }
+
+// Everything in the workspace may be read, written and run, so a workspace
+// that is a home directory or a piece of the system is not a boundary.
+func TestBroadWorkspacesAreRefused(t *testing.T) {
+	an, err := intent.NewRuleAnalyzer().Analyze(context.Background(), intent.Request{Prompt: "fix the bug", WorkspaceRoot: "/w"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ws, ok := range map[string]bool{
+		"/home/dev": false, "/home/dev/": false, "/home": false, "/tmp": false, "/usr": false, "/etc": false,
+		"/etc/nginx": false, "/usr/lib/python3": false, "/home/dev/.config": false, "/home/dev/.ssh": false,
+		"/home/dev/proj": true, "/home/dev/.dotfiles": true, "/home/developer": true, "/tmp/build": true,
+		"/srv/app": true, "/workspace": true, "/usr/src/app": true, "/opt/team/repo": true,
+	} {
+		_, err := RuleGenerator{Limits: Limits{MaxGrants: 64}}.Generate(context.Background(), an, nil,
+			Params{SessionID: "s", WorkspaceRoot: ws, Home: "/home/dev"})
+		if (err == nil) != ok || (err != nil && !errors.Is(err, ErrBroadWorkspace)) {
+			t.Errorf("workspace %s: %v, want accepted %v", ws, err, ok)
+		}
+	}
+	// A home directory can be anywhere.
+	if _, err := (RuleGenerator{Limits: Limits{MaxGrants: 64}}).Generate(context.Background(), an, nil,
+		Params{SessionID: "s", WorkspaceRoot: "/srv/team", Home: "/srv/team/dev"}); !errors.Is(err, ErrBroadWorkspace) {
+		t.Errorf("a workspace that holds the home directory = %v, want refused", err)
+	}
+}
+
+// Every credential store is denied by name, except where a tool or the agent
+// has to read it to start.
+func TestCredentialStoresAreDenied(t *testing.T) {
+	env := generate(t, "run the go tests", "go").Envelope
+	for target, denied := range map[string]bool{
+		".ssh/id_rsa": true, ".aws/credentials": true, ".config/gcloud/credentials.db": true, ".azure/msal_token_cache.json": true,
+		".config/op/config": true, ".vault-token": true, ".terraform.d/credentials.tfrc.json": true, ".pypirc": true,
+		".cargo/credentials.toml": true, ".local/share/keyrings/login.keyring": true,
+		".mozilla/firefox/x.default/logins.json": true, ".config/google-chrome/Default/Cookies": true,
+		".npmrc": false, ".m2/settings.xml": false, ".gradle/gradle.properties": false,
+		".claude/.credentials.json": false, ".cargo/registry/index/x": false,
+	} {
+		if got := verdict(t, env, capability.KindFileRead, "/home/dev/"+target) == decision.VerdictExplicitlyDenied; got != denied {
+			t.Errorf("reading ~/%s: denied %v, want %v", target, got, denied)
+		}
+	}
+}

@@ -90,28 +90,10 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 
 	res := &Result{}
 
-	// --- 1. Is the envelope still in force? ---------------------------------
-	if expired, at := v.expired(req.Envelope, req.Event.WallClock); expired {
-		// An expired envelope authorizes nothing, so evaluation stops here
-		// rather than continuing to report a grant as having covered something
-		// it no longer covers.
-		res.Verdict = decision.VerdictOutsideEnvelope
-		res.Violations = append(res.Violations, Violation{
-			Type:       ViolationEnvelopeExpired,
-			Capability: req.Event.Capability,
-			Expected:   fmt.Sprintf("envelope valid until %s", req.Envelope.ExpiresAt.UTC().Format(time.RFC3339)),
-			Observed:   fmt.Sprintf("event at %s", at.UTC().Format(time.RFC3339)),
-			Detail:     "an expired envelope authorizes nothing; every operation under it is outside the envelope",
-			Severity:   severityFor(ViolationEnvelopeExpired, req.Event.Capability),
-		})
-		res.Reasoning = append(res.Reasoning, step("envelope expired",
-			"expired at %s, event at %s", req.Envelope.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)))
-		return res, nil
-	}
-
-	// --- 2. Can the event be resolved at all? -------------------------------
+	// --- 1. Can the event be resolved at all? -------------------------------
+	expired, at := v.expired(req.Envelope, req.Event.WallClock)
 	obs, err := ObservationOf(req.Event)
-	if err != nil {
+	if err != nil && !expired {
 		return indeterminate(res, Violation{
 			Type:       ViolationUnresolvable,
 			Capability: req.Event.Capability,
@@ -121,14 +103,25 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 			Severity:   severityFor(ViolationUnresolvable, req.Event.Capability),
 		}, "event could not be resolved to an observation", err.Error()), nil
 	}
-	res.Reasoning = append(res.Reasoning, step("resolved observation",
-		"%s on %q", obs.Kind, obs.Target))
 
-	// --- 3 & 4. Denials -----------------------------------------------------
+	// --- 2. Denials ---------------------------------------------------------
 	//
 	// Checked against every capability the operation exercised, not only the
 	// one the event is labelled with. See exercisedObservations.
-	denials, denialUnevaluable, deniedKind := v.evaluateDenials(req.Envelope.Denials, req.Event, obs)
+	//
+	// And checked before expiry, because what an envelope forbids does not
+	// lapse with what it allows. The other way round, waiting for the deadline
+	// turned every denied act into a departure that a prompt could approve.
+	var (
+		denials           []Match
+		denialUnevaluable *MatchResult
+		deniedKind        capability.Kind
+	)
+	if err == nil {
+		res.Reasoning = append(res.Reasoning, step("resolved observation",
+			"%s on %q", obs.Kind, obs.Target))
+		denials, denialUnevaluable, deniedKind = v.evaluateDenials(req.Envelope.Denials, req.Event, obs)
+	}
 
 	if len(denials) > 0 {
 		resolution := ResolvePrecedence(nil, denials)
@@ -151,6 +144,25 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		return res, nil
 	}
 
+	// --- 3. Is the envelope still in force? ---------------------------------
+	if expired {
+		// An expired envelope authorizes nothing, so evaluation stops here
+		// rather than continuing to report a grant as having covered something
+		// it no longer covers.
+		res.Verdict = decision.VerdictOutsideEnvelope
+		res.Violations = append(res.Violations, Violation{
+			Type:       ViolationEnvelopeExpired,
+			Capability: req.Event.Capability,
+			Expected:   fmt.Sprintf("envelope valid until %s", req.Envelope.ExpiresAt.UTC().Format(time.RFC3339)),
+			Observed:   fmt.Sprintf("event at %s", at.UTC().Format(time.RFC3339)),
+			Detail:     "an expired envelope authorizes nothing; every operation under it is outside the envelope",
+			Severity:   severityFor(ViolationEnvelopeExpired, req.Event.Capability),
+		})
+		res.Reasoning = append(res.Reasoning, step("envelope expired",
+			"expired at %s, event at %s", req.Envelope.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)))
+		return res, nil
+	}
+
 	if denialUnevaluable != nil {
 		// A denial whose applicability could not be determined cannot be
 		// dismissed. Deciding "allowed" here would mean the cheapest way past a
@@ -165,7 +177,7 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		}, "a matching denial could not be evaluated", denialUnevaluable.Reason), nil
 	}
 
-	// --- 5 & 6. Grants ------------------------------------------------------
+	// --- 4 & 5. Grants ------------------------------------------------------
 	grants, grantUnevaluable := v.evaluate(req.Envelope.Grants, obs)
 
 	if len(grants) > 0 {
@@ -217,7 +229,7 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		}, "no grant could be evaluated against this observation", grantUnevaluable.Reason), nil
 	}
 
-	// --- 7. Nothing covered it ----------------------------------------------
+	// --- 6. Nothing covered it ----------------------------------------------
 	//
 	// "The capability was never expected" and "the capability was expected, but
 	// not here" are different stories about the agent, and collapsing them

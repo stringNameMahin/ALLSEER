@@ -275,13 +275,6 @@ func runPolicyDryRun(args []string) int {
 // the risk-conditioned rules in a rule set are evaluated here rather than
 // reported as unevaluable. What the run still cannot do is enforce.
 func evaluateStream(ctx context.Context, events <-chan event.Event, env *ece.Envelope, engine *policy.RuleEngine, mode policy.Mode, oracle risk.SensitivityOracle) (*session.MemoryState, []dryRunResult, error) {
-	// Session state is accumulated rather than left nil, so grant budgets and
-	// session constraints are actually evaluated. StartedAt is deliberately
-	// unset: that puts elapsed time on the recording's own clock, so a dry run
-	// of an archived stream reports the duration the session had rather than
-	// the age of the file.
-	st := session.NewState(env.SessionID, env)
-
 	// With no -sensitivity flag the engine rates no resources, and the report
 	// says so rather than implying nothing was sensitive. NewEngineWithOracle
 	// refuses a nil oracle for exactly that reason, so the choice is made here
@@ -294,6 +287,14 @@ func evaluateStream(ctx context.Context, events <-chan event.Event, env *ece.Env
 			return nil, nil, fmt.Errorf("building risk engine: %w", err)
 		}
 	}
+
+	// Session state is accumulated rather than left nil, so grant budgets and
+	// session constraints are actually evaluated. StartedAt is deliberately
+	// unset: that puts elapsed time on the recording's own clock, so a dry run
+	// of an archived stream reports the duration the session had rather than
+	// the age of the file.
+	st := session.NewStateWith(session.Config{SessionID: env.SessionID, Envelope: env,
+		Retain: riskEngine.IsCredentialAccess})
 
 	p, err := pipeline.NewWithRisk(pipeline.Config{
 		Session: pipeline.Session{Envelope: env, Mode: mode, State: st},

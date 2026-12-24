@@ -1372,3 +1372,31 @@ func TestNetworkEventsHaveNoExercisedKinds(t *testing.T) {
 		t.Fatalf("verdict = %s, want within_envelope", res.Verdict)
 	}
 }
+
+// What an envelope forbids does not lapse with what it allows.
+func TestDenialsOutliveTheEnvelope(t *testing.T) {
+	expiry := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	env := envelope([]capability.Grant{pathGrantOf(capability.KindFileRead, "/ws/**")},
+		[]capability.Grant{pathGrantOf(capability.KindFileRead, "/home/dev/.ssh/**")})
+	env.ExpiresAt = expiry
+	at := func(path string) *event.Event {
+		e := fileEvent(capability.KindFileRead, path)
+		e.WallClock = expiry.Add(time.Minute)
+		return e
+	}
+	if res := validate(t, env, at("/home/dev/.ssh/id_rsa"), nil); res.Verdict != decision.VerdictExplicitlyDenied {
+		t.Errorf("a denied read after expiry = %s, want explicitly_denied", res.Verdict)
+	}
+	// Nothing else about an expired envelope changed, a target nothing can
+	// resolve included.
+	for _, path := range []string{"/ws/main.go", ""} {
+		if res := validate(t, env, at(path), nil); res.Verdict != decision.VerdictOutsideEnvelope || !hasViolation(res, ViolationEnvelopeExpired) {
+			t.Errorf("reading %q after expiry = %s, want outside the envelope as expired", path, res.Verdict)
+		}
+	}
+	e := at("/ws/main.go")
+	e.File = nil
+	if res := validate(t, env, e, nil); res.Verdict != decision.VerdictOutsideEnvelope {
+		t.Errorf("an event nothing can interpret after expiry = %s, want outside the envelope", res.Verdict)
+	}
+}

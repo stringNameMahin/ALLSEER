@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -387,6 +388,25 @@ func TestDecodeFileEventReadsEveryField(t *testing.T) {
 	}
 	if e.Network != nil || e.Exec != nil || e.Privil != nil {
 		t.Error("a filesystem event carries a payload from another domain")
+	}
+}
+
+// Opening with O_TRUNC empties the file, read-only or not.
+func TestTruncatingOpenIsAWrite(t *testing.T) {
+	const trunc, creat = 0x200, 0x40
+	for flags, want := range map[uint32]capability.Kind{
+		0: capability.KindFileRead, trunc: capability.KindFileWrite, trunc | creat: capability.KindFileCreate,
+	} {
+		raw := newRecord(abi.EvtFileOpen)
+		put32(raw, offFileFlags, flags)
+		putStr(raw, offFilePath, "/ws/a")
+		e := decode(t, raw)
+		if e.Capability != want {
+			t.Errorf("open with flags %#x = %s, want %s", flags, e.Capability, want)
+		}
+		if got := slices.Contains(e.File.ExercisedKinds(), capability.KindFileWrite); got != (flags != 0) {
+			t.Errorf("open with flags %#x exercises a write: %v", flags, got)
+		}
 	}
 }
 

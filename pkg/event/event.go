@@ -250,6 +250,7 @@ const (
 	openWrOnly  = 0x1
 	openRdWr    = 0x2
 	openCreat   = 0x40
+	openTrunc   = 0x200
 )
 
 // ExercisedKinds returns every filesystem capability this open exercised.
@@ -277,7 +278,7 @@ func (p *FilePayload) ExercisedKinds() []capability.Kind {
 	if acc == openRdOnly || acc == openRdWr {
 		out = append(out, capability.KindFileRead)
 	}
-	if acc == openWrOnly || acc == openRdWr {
+	if acc == openWrOnly || acc == openRdWr || (flags&openTrunc != 0 && flags&openCreat == 0) {
 		out = append(out, capability.KindFileWrite)
 	}
 	if flags&openCreat != 0 {
@@ -295,16 +296,16 @@ func (p *FilePayload) ExercisedKinds() []capability.Kind {
 }
 
 // OpenedReadable reports whether the recorded flags let this open read the
-// file: read-write, or read-only with O_CREAT, which the decoder labels as a
-// creation. Flags of zero say nothing: they are also what an event that was
-// never an open carries.
+// file: read-write, or read-only with O_CREAT or O_TRUNC, which the decoder
+// labels as a creation or a write. Flags of zero say nothing: they are also
+// what an event that was never an open carries.
 func (p *FilePayload) OpenedReadable() bool {
 	if p == nil {
 		return false
 	}
 	flags := uint32(p.Flags)
 	acc := flags & openAccMode
-	return acc == openRdWr || (acc == openRdOnly && flags&openCreat != 0)
+	return acc == openRdWr || (acc == openRdOnly && flags&(openCreat|openTrunc) != 0)
 }
 
 // NetworkPayload carries network event detail.

@@ -505,6 +505,9 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 		SessionID: sid, WorkspaceRoot: ws, Home: d.host.Home(peer.UID), Resolvers: d.resolvers,
 		TTL: d.cfg.Envelope.DefaultTTL, Now: d.now().UTC(), Unobservable: d.tel.Coverage().Unobservable,
 	})
+	if errors.Is(err, envelope.ErrBroadWorkspace) {
+		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "%v", err)
+	}
 	if err != nil {
 		return nil, ipc.Errorf(ipc.ErrCodeAnalysisFailed, "generating the envelope: %v", err)
 	}

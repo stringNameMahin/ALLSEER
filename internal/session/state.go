@@ -167,6 +167,9 @@ type MemoryState struct {
 	seen     map[seenKey]struct{}
 	seenFull bool
 
+	retain   func(*event.Event) bool
+	retained []event.Event
+
 	ring     []event.Event
 	ringNext int
 	ringLen  int
@@ -227,6 +230,11 @@ type Config struct {
 	// MaxSeenTargets bounds the novelty set. Zero means DefaultMaxSeenTargets.
 	// Negative disables the set, in which case every target reports as unseen.
 	MaxSeenTargets int
+
+	// Retain picks the events worth keeping for the whole session, which the
+	// ring forgets after HistorySize others. The newest maxRetained are kept.
+	// Nil keeps none.
+	Retain func(*event.Event) bool
 }
 
 // NewState returns tracking state for a session governed by env.
@@ -267,6 +275,7 @@ func NewStateWith(cfg Config) *MemoryState {
 		envelope:       cfg.Envelope,
 		now:            now,
 		maxSeenTargets: maxTargets,
+		retain:         cfg.Retain,
 		grantUses:      make([]atomic.Int64, grants),
 		capabilityUses: make(map[capability.Kind]*atomic.Int64, len(capability.AllKinds())),
 		seen:           make(map[seenKey]struct{}),
@@ -361,6 +370,25 @@ func (s *MemoryState) RecordEvent(e *event.Event) {
 	}
 
 	s.push(e)
+	if s.retain != nil && s.retain(e) {
+		if len(s.retained) == maxRetained {
+			s.retained = append(s.retained[:0], s.retained[1:]...)
+		}
+		s.retained = append(s.retained, *e)
+	}
+}
+
+// maxRetained bounds the events kept for the whole session. A detector wants
+// the nearest one, so the newest few are enough.
+const maxRetained = 16
+
+// RetainedEvents returns the events Config.Retain picked, oldest first. Owner
+// goroutine only, and a copy, like RecentEvents.
+func (s *MemoryState) RetainedEvents() []event.Event {
+	if s == nil {
+		return nil
+	}
+	return append([]event.Event(nil), s.retained...)
 }
 
 // RecordDecision folds a rendered decision into the session's counters.

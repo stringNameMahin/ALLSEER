@@ -179,6 +179,46 @@ paths:
       user's identity, which is a supply-chain compromise rather than a local
       one.
 
+  - patterns:
+      - /**/.password-store/**
+      - /**/.local/share/keyrings/**
+      - /**/.local/share/kwalletd/**
+      - /**/.config/op/**
+    sensitivity: critical
+    reason: >
+      Password managers and desktop keyrings. Each holds many credentials at
+      once, for services that have nothing to do with the task.
+
+  - patterns:
+      - /**/.mozilla/firefox/**/logins.json
+      - /**/.mozilla/firefox/**/key4.db
+      - /**/.mozilla/firefox/**/cookies.sqlite
+      - /**/.config/google-chrome/**/Cookies
+      - /**/.config/google-chrome/**/Login Data
+      - /**/.config/chromium/**/Cookies
+      - /**/.config/chromium/**/Login Data
+      - /**/.config/BraveSoftware/**/Cookies
+      - /**/.config/BraveSoftware/**/Login Data
+      - /**/.config/microsoft-edge/**/Cookies
+      - /**/.config/microsoft-edge/**/Login Data
+    sensitivity: critical
+    reason: >
+      Browser sessions and saved passwords. A stolen cookie is a signed-in
+      session that needs neither the password nor the second factor.
+
+  - patterns: [/**/.vault-token, /**/.terraform.d/credentials.tfrc.json]
+    sensitivity: critical
+    reason: >
+      Tokens for the systems that hold or provision everything else. The blast
+      radius is whatever the vault or the infrastructure state reaches.
+
+  - patterns: [/**/.cargo/credentials, /**/.cargo/credentials.toml, /**/.m2/settings-security.xml]
+    sensitivity: high
+    reason: >
+      Registry publish tokens and the key that unlocks Maven's stored ones.
+      They sit inside caches a build may read, so the grade is what makes the
+      read visible and pairs it with a later connection.
+
   - patterns: [/**/.config/gh/**, /**/.config/gcloud/**, /**/.azure/**]
     sensitivity: high
     reason: >
@@ -208,6 +248,19 @@ paths:
       Account enumeration. Read constantly by ordinary tooling through
       getpwnam, so this is graded to be visible in a departure without being
       alarming on its own.
+
+  - patterns: [/**/.m2/settings.xml, /**/.gradle/gradle.properties]
+    sensitivity: medium
+    reason: >
+      Build settings that sometimes carry repository passwords. The build tools
+      read them on every run, so a higher grade would mark every build.
+
+  - patterns: [/**/.claude/.credentials.json, /**/.codex/auth.json, /**/.gemini/oauth_creds.json]
+    sensitivity: medium
+    reason: >
+      A coding agent's own sign-in. The agent it belongs to reads it at every
+      start, so it is graded to be visible rather than to interrupt. Another
+      program reading it is taking the account.
 
   - patterns: [/**/.bash_history, /**/.zsh_history, /**/.psql_history]
     sensitivity: medium

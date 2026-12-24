@@ -246,7 +246,7 @@ type NetworkMatcher interface {
 //
 // Done: DefaultValidator in validate.go implements Validate and
 // ValidateSession as pure functions, producing every Verdict and every
-// ViolationType. Order is envelope expiry, then resolution, then denials, then
+// ViolationType. Order is resolution, then denials, then envelope expiry, then
 // grants, with anything unevaluable stopping at indeterminate — including an
 // unevaluable denial, which cannot be dismissed just because a grant matched.
 // Done: a two-path operation is two events. A rename or link names a source

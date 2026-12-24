@@ -713,12 +713,14 @@ func kindForOpenFlags(flags uint32) capability.Kind {
 		oRdOnly  = 0x0
 		oWrOnly  = 0x1
 		oRdWr    = 0x2
-		oCreat   = 0x40 // 0100 octal
+		oCreat   = 0x40  // 0100 octal
+		oTrunc   = 0x200 // 01000 octal
 	)
 	switch {
 	case flags&oCreat != 0:
 		return capability.KindFileCreate
-	case flags&oAccMode == oWrOnly, flags&oAccMode == oRdWr:
+	// O_TRUNC empties the file whatever the access mode, O_RDONLY included.
+	case flags&oAccMode == oWrOnly, flags&oAccMode == oRdWr, flags&oTrunc != 0:
 		return capability.KindFileWrite
 	case flags&oAccMode == oRdOnly:
 		return capability.KindFileRead

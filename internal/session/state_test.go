@@ -1269,3 +1269,19 @@ func TestRecordLossBreaksCompleteness(t *testing.T) {
 	}
 	(*MemoryState)(nil).RecordLoss(1)
 }
+
+// Retained events survive the ring, newest few only.
+func TestRetainedEventsOutliveTheRing(t *testing.T) {
+	st := NewStateWith(Config{SessionID: "s", HistorySize: 4, Retain: func(e *event.Event) bool { return e.Sequence%10 == 0 }})
+	for i := range 300 {
+		st.RecordEvent(&event.Event{Sequence: uint64(i)})
+	}
+	got := st.RetainedEvents()
+	if len(got) != maxRetained || got[0].Sequence != 140 || got[len(got)-1].Sequence != 290 {
+		t.Fatalf("retained %d events, first %d last %d; want the newest %d, oldest first",
+			len(got), got[0].Sequence, got[len(got)-1].Sequence, maxRetained)
+	}
+	if n := len(NewState("s", nil).RetainedEvents()); n != 0 || (*MemoryState)(nil).RetainedEvents() != nil {
+		t.Fatalf("a state told to retain nothing kept %d", n)
+	}
+}

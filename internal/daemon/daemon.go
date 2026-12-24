@@ -265,7 +265,12 @@ func New(o Options) (*Daemon, error) {
 		creatingBy: make(map[uint32]int),
 		draining:   make(map[string]*drain),
 	}
+	var stateCfg session.Config
+	if r, ok := o.Risk.(interface{ IsCredentialAccess(*event.Event) bool }); ok {
+		stateCfg.Retain = r.IsCredentialAccess
+	}
 	d.manager = session.NewManager(session.ManagerConfig{
+		StateConfig:     stateCfg,
 		RequireApproval: o.Config.Envelope.RequireApproval,
 		DefaultMode:     o.Config.Policy.DefaultMode,
 		Supervisor:      supervisor{d: d},

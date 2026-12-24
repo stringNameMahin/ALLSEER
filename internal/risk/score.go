@@ -355,6 +355,8 @@ const (
 type BaselineEngine struct {
 	scorers []Scorer
 	agg     Aggregator
+	// oracle is nil for an engine that rates no resources.
+	oracle SensitivityOracle
 }
 
 var _ Engine = (*BaselineEngine)(nil)
@@ -455,7 +457,7 @@ func NewEngineWithOracle(o SensitivityOracle) (*BaselineEngine, error) {
 		EvidenceBasisScorer{},
 	)
 
-	return &BaselineEngine{scorers: scorers, agg: BoundedSumAggregator{}}, nil
+	return &BaselineEngine{scorers: scorers, agg: BoundedSumAggregator{}, oracle: o}, nil
 }
 
 // ratesPaths reports whether an oracle has any path knowledge to offer.

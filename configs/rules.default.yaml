@@ -224,6 +224,35 @@ rules:
       max_risk_score: 75
     action: warn
 
+  # --- Files that run code later --------------------------------------------
+
+  - id: deferred-execution-write
+    description: >
+      A change to a workspace file that runs commands the next time a person
+      uses git, opens the folder in an editor, or starts an agent in it. Tools
+      write these legitimately (git records an upstream branch in .git/config),
+      so it is surfaced for the reader rather than stopped.
+    priority: 200
+    enabled: true
+    match:
+      verdicts: [within_envelope]
+      capabilities: [fs.write, fs.create]
+      path_patterns:
+        - /**/.git/config
+        - /**/.git/config.worktree
+        - /**/.git/modules/**/config
+        - /**/.git/modules/**/hooks/**
+        - /**/.husky/**
+        - /**/.envrc
+        - /**/.vscode/tasks.json
+        - /**/.vscode/settings.json
+        - /**/.idea/**
+        - /**/.claude/settings.json
+        - /**/.claude/settings.local.json
+        - /**/.mcp.json
+        - /**/.cursor/**
+    action: warn
+
   # --- Expected behavior ----------------------------------------------------
 
   - id: within-envelope

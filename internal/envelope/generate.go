@@ -21,7 +21,11 @@ import (
 var (
 	ErrNoAnalysis  = errors.New("envelope: an analysis is required")
 	ErrNoWorkspace = errors.New("envelope: an absolute workspace root is required")
-	ErrTooMany     = errors.New("envelope: generated grants exceed the configured maximum")
+
+	// ErrBroadWorkspace refuses a workspace that would make the envelope
+	// meaningless: everything in the workspace may be read, written and run.
+	ErrBroadWorkspace = errors.New("envelope: the workspace is too broad")
+	ErrTooMany        = errors.New("envelope: generated grants exceed the configured maximum")
 )
 
 // Params are the per-request inputs to generation beyond the analysis.
@@ -62,6 +66,40 @@ type RuleGenerator struct {
 	Limits Limits
 }
 
+// systemTrees hold the host's own programs, configuration and devices. A
+// workspace inside one would let the task change them.
+var systemTrees = []string{"/etc", "/boot", "/proc", "/sys", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec"}
+
+// sharedDirs hold many unrelated things. A directory inside one is fine.
+var sharedDirs = []string{"/home", "/root", "/usr", "/usr/local", "/var", "/var/lib", "/var/tmp", "/tmp", "/opt", "/srv",
+	"/mnt", "/media", "/run", "/dev", "/dev/shm", "/bin", "/sbin", "/lib", "/lib64"}
+
+// tooBroad says why a directory cannot be a workspace, or returns "".
+func tooBroad(ws, home string) string {
+	if home != "" {
+		if ws == home {
+			return "your whole home directory"
+		}
+		if strings.HasPrefix(home, ws+"/") {
+			return "a directory that holds your home directory"
+		}
+		for _, d := range []string{".config", ".local", ".cache", ".ssh", ".gnupg", ".aws", ".kube"} {
+			if ws == filepath.Join(home, d) {
+				return "a directory of settings and credentials"
+			}
+		}
+	}
+	if slices.Contains(sharedDirs, ws) {
+		return "shared by the whole system"
+	}
+	for _, t := range systemTrees {
+		if ws == t || strings.HasPrefix(ws, t+"/") {
+			return "part of the operating system"
+		}
+	}
+	return ""
+}
+
 // Generate builds an unsealed envelope. Grants for capabilities the catalog
 // cannot observe are dropped and reported, because a grant with no probe
 // behind it reads as a control and enforces nothing.
@@ -76,6 +114,10 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	home := ""
 	if p.Home != "" && filepath.IsAbs(p.Home) && filepath.Clean(p.Home) != "/" {
 		home = filepath.Clean(p.Home)
+	}
+	if why := tooBroad(ws, home); why != "" {
+		return nil, fmt.Errorf("%w: %s is %s; start in the project's own directory or name it with --workspace",
+			ErrBroadWorkspace, ws, why)
 	}
 	now := p.Now
 	if now.IsZero() {
@@ -294,8 +336,16 @@ func (b *builder) network(an *intent.Analysis, resolvers []string) {
 
 func (b *builder) denials(an *intent.Analysis) {
 	gitNet := an.Record.TaskType == intent.TaskTypeGitOperation && an.RequiresNetwork
+	// Stores a tool reads on every run whether or not it needs a credential
+	// (.npmrc, .m2/settings.xml, .gradle/gradle.properties) are left out, as is
+	// the agent's own sign-in: denying those stops the task. They are graded in
+	// the sensitivity list instead.
 	creds := []string{".aws/**", ".gnupg/**", ".kube/**", ".docker/config.json", ".netrc",
-		".config/gh/**", ".git-credentials", ".password-store/**", ".pgpass"}
+		".config/gh/**", ".git-credentials", ".password-store/**", ".pgpass",
+		".azure/**", ".config/gcloud/**", ".config/op/**", ".vault-token", ".terraform.d/credentials.tfrc.json",
+		".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".m2/settings-security.xml",
+		".local/share/keyrings/**", ".local/share/kwalletd/**", ".mozilla/firefox/**", ".thunderbird/**",
+		".config/google-chrome/**", ".config/chromium/**", ".config/BraveSoftware/**", ".config/microsoft-edge/**"}
 	if !gitNet {
 		creds = append(creds, ".ssh/**")
 	}

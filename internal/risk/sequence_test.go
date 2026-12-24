@@ -866,3 +866,60 @@ func benchmarkSequenceEgress(b *testing.B, h *fakeHistory) {
 		}
 	}
 }
+
+// keepingHistory is a History that also retains accesses, as the session's
+// state does.
+type keepingHistory struct {
+	*fakeHistory
+	kept []event.Event
+}
+
+func (h keepingHistory) RetainedEvents() []event.Event { return h.kept }
+
+// An access that scrolled out of the window is still found, the nearest first,
+// and the window is still preferred.
+func TestPaddingDoesNotHideAnAccess(t *testing.T) {
+	e := seqEngine(t)
+	at := func(id string, seq uint64) event.Event {
+		ev := readAt(id, credentialPath, true)
+		ev.Sequence = seq
+		return ev
+	}
+	var padding []event.Event
+	for i := range DefaultSequenceWindow {
+		padding = append(padding, readAt("p-"+strconv.Itoa(i), "/usr/lib/libc.so.6", true))
+	}
+	kept := []event.Event{at("a-1", 1), at("a-2", 7)}
+	for _, tc := range []struct {
+		name, access, distance string
+		h                      History
+	}{
+		{"scrolled out", "a-2", "993", keepingHistory{history().withRecent(padding...), kept}},
+		{"empty window", "a-2", "993", keepingHistory{history(), kept}},
+		{"window first", "a-3", "1", keepingHistory{history().withRecent(append(padding, at("a-3", 999))...), kept}},
+	} {
+		req := egressReq("e-1", capability.KindNetConnect, egressTarget, tc.h)
+		req.Event.Sequence = 1000
+		f := seq(scoreWith(t, e, req))
+		if f == nil {
+			t.Errorf("%s: the access was forgotten", tc.name)
+			continue
+		}
+		if f.Evidence[EvidenceAccessEventID] != tc.access || f.Evidence[EvidenceDistanceEvents] != tc.distance {
+			t.Errorf("%s: evidence %+v, want access %s at distance %s", tc.name, f.Evidence, tc.access, tc.distance)
+		}
+	}
+}
+
+// Only what qualifies is worth keeping.
+func TestOnlyCredentialAccessIsRetained(t *testing.T) {
+	e := seqEngine(t)
+	yes, no := readAt("a", credentialPath, true), readAt("b", "/usr/lib/libc.so.6", true)
+	failed := readAt("c", credentialPath, false)
+	if !e.IsCredentialAccess(&yes) || e.IsCredentialAccess(&no) || e.IsCredentialAccess(&failed) || e.IsCredentialAccess(nil) {
+		t.Error("IsCredentialAccess does not pick exactly the successful credential read")
+	}
+	if NewEngine().IsCredentialAccess(&yes) {
+		t.Error("an engine with no oracle claims to recognise credentials")
+	}
+}

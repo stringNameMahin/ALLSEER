@@ -409,9 +409,6 @@ func (s CredentialEgressScorer) evaluate(sc *scoreCtx) (decision.Factor, bool, e
 	}
 
 	recent := sc.req.History.RecentEvents(s.window)
-	if len(recent) == 0 {
-		return decision.Factor{}, false, nil
-	}
 
 	// Backwards, so the first hit is the *nearest* preceding qualifying access.
 	// Two properties come from that and both are wanted: attribution is
@@ -421,44 +418,81 @@ func (s CredentialEgressScorer) evaluate(sc *scoreCtx) (decision.Factor, bool, e
 	// expects the one just before the connection.
 	for i := len(recent) - 1; i >= 0; i-- {
 		prev := &recent[i]
+		if obs, grade, ok := s.access(sc, prev); ok {
+			return s.factor(sc, prev.ID, obs, grade, len(recent)-i, len(recent) >= s.window), true, nil
+		}
+	}
 
-		// An event cannot be its own antecedent. Unreachable through the
-		// pipeline, which commits last, and cheap enough to keep as a guard
-		// against a request assembled by hand.
-		if prev.ID != "" && prev.ID == sc.req.Event.ID {
-			continue
+	// The window is events, and a session can fill it with its own noise. An
+	// access that scrolled out of it was still an access, so the ones the
+	// session retained are asked for as well.
+	if h, ok := sc.req.History.(AccessHistory); ok {
+		kept := h.RetainedEvents()
+		for i := len(kept) - 1; i >= 0; i-- {
+			prev := &kept[i]
+			if obs, grade, ok := s.access(sc, prev); ok {
+				distance := 0
+				if now := sc.req.Event.Sequence; now > prev.Sequence {
+					distance = int(now - prev.Sequence)
+				}
+				return s.factor(sc, prev.ID, obs, grade, distance, false), true, nil
+			}
 		}
-
-		// Cheapest discriminator first: a bool already on the event.
-		if !prev.Result.Succeeded {
-			continue
-		}
-
-		obs, err := validator.ObservationOf(prev)
-		if err != nil {
-			// An event this build cannot interpret is a blind spot, and a blind
-			// spot is not a qualifying access. It is also not a reason to stop:
-			// an older event in the window may still qualify.
-			continue
-		}
-		if obs.Target == "" || !gaveReadAccess(prev) {
-			continue
-		}
-		// A process reading its own /proc entry learns nothing it does not
-		// hold, so it is not the first half of an exfiltration.
-		if ownProcEntry(obs.Target, prev.Process) {
-			continue
-		}
-
-		grade := s.oracle.PathSensitivity(obs.Target)
-		if !AccessSensitivityQualifies(grade) {
-			continue
-		}
-
-		return s.factor(sc, prev.ID, obs, grade, len(recent)-i, len(recent) >= s.window), true, nil
 	}
 
 	return decision.Factor{}, false, nil
+}
+
+// AccessHistory is a History that keeps qualifying accesses for the life of the
+// session, whatever else the session does afterwards.
+type AccessHistory interface {
+	RetainedEvents() []event.Event
+}
+
+// access reports whether prev is a qualifying first half for the event being
+// scored.
+func (s CredentialEgressScorer) access(sc *scoreCtx, prev *event.Event) (capability.Observation, capability.Severity, bool) {
+	// An event cannot be its own antecedent. Unreachable through the
+	// pipeline, which commits last, and cheap enough to keep as a guard
+	// against a request assembled by hand.
+	if prev.ID != "" && prev.ID == sc.req.Event.ID {
+		return capability.Observation{}, "", false
+	}
+	return credentialAccess(s.oracle, prev)
+}
+
+// credentialAccess reports whether an event gave the session something graded
+// as credential material.
+func credentialAccess(o SensitivityOracle, e *event.Event) (capability.Observation, capability.Severity, bool) {
+	none := capability.Observation{}
+	// Cheapest discriminators first.
+	if e == nil || !e.Result.Succeeded || !gaveReadAccess(e) {
+		return none, "", false
+	}
+	obs, err := validator.ObservationOf(e)
+	if err != nil || obs.Target == "" {
+		// An event this build cannot interpret is a blind spot, and a blind
+		// spot is not a qualifying access.
+		return none, "", false
+	}
+	// A process reading its own /proc entry learns nothing it does not
+	// hold, so it is not the first half of an exfiltration.
+	if ownProcEntry(obs.Target, e.Process) {
+		return none, "", false
+	}
+	grade := o.PathSensitivity(obs.Target)
+	return obs, grade, AccessSensitivityQualifies(grade)
+}
+
+// IsCredentialAccess reports whether an event is one the credential-egress
+// detector looks for. A session retains the events this accepts. An engine
+// without an oracle has no such detector, and accepts none.
+func (e *BaselineEngine) IsCredentialAccess(ev *event.Event) bool {
+	if e.oracle == nil {
+		return false
+	}
+	_, _, ok := credentialAccess(e.oracle, ev)
+	return ok
 }
 
 // gaveReadAccess reports whether an event let the session read its target: an

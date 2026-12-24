@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/ipc"
 	"github.com/stringNameMahin/ALLSEER/internal/policy"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry/abi"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry/synth"
@@ -39,4 +42,69 @@ func TestLinkingADeniedFileIsADenial(t *testing.T) {
 	if d.Verdict != decision.VerdictExplicitlyDenied || d.Action != ece.ActionBlock || !d.Enforced {
 		t.Fatalf("credential link = %s %s enforced %v, want an enforced explicit denial", d.Verdict, d.Action, d.Enforced)
 	}
+}
+
+// A file that runs code later is reported when it changes, although it is in
+// the workspace and the change is allowed.
+func TestDeferredExecutionFilesAreSurfaced(t *testing.T) {
+	r := newRig(t, policy.ModeEnforce, time.Minute)
+	sid := r.start(t, "run the go tests")
+	write := func(path string) synth.Spec {
+		return synth.Spec{Type: abi.EvtFileOpen, Ret: 3, File: &synth.File{Path: path, ResolvedPath: path, Flags: 0x241}}
+	}
+	want := map[string]string{
+		"/.git/config": "deferred-execution-write", "/.envrc": "deferred-execution-write",
+		"/.vscode/tasks.json": "deferred-execution-write", "/main.go": "within-envelope", "/.git/index": "within-envelope",
+	}
+	for p := range want {
+		r.feed(t, sid, write(r.ws+p))
+	}
+	waitFor(t, "every write", func() bool { return len(r.audit.all()) == len(want) })
+	for _, d := range r.audit.all() {
+		for p, rule := range want {
+			if strings.Contains(d.Reasoning[0].Detail, `"`+r.ws+p+`"`) && d.MatchedRule != rule {
+				t.Errorf("%s matched %s (%s), want %s", p, d.MatchedRule, d.Action, rule)
+			}
+		}
+	}
+	if _, killed := r.groups.get(sid).state(); killed {
+		t.Error("surfacing a change stopped the session")
+	}
+}
+
+// Launching from a home directory is refused with the way out.
+func TestSessionFromTheHomeDirectoryIsRefused(t *testing.T) {
+	r := newRigWith(t, policy.ModeMonitor, time.Minute, func(r *rig, o *Options) { o.Host = homeHost{fakeHost{ppid: 1}, t.TempDir()} })
+	home := r.d.host.Home(0)
+	_, err := r.client.CreateSession(context.Background(), ipc.CreateSessionRequest{Prompt: "fix the bug", WorkspaceRoot: home})
+	if !isCode(err, ipc.ErrCodeInvalidRequest) || !strings.Contains(err.Error(), "home directory") || !strings.Contains(err.Error(), "--workspace") {
+		t.Fatalf("create in the home directory = %v, want refused with the way out", err)
+	}
+}
+
+type homeHost struct {
+	fakeHost
+	dir string
+}
+
+func (h homeHost) Home(uint32) string { return h.dir }
+
+// The session keeps a credential read that a few hundred ordinary reads pushed
+// out of the recent events, so the connection after them is still flagged.
+func TestPaddedCredentialReadThenEgressIsFlagged(t *testing.T) {
+	r := newRig(t, policy.ModeMonitor, time.Minute)
+	sid := r.start(t, "run the go tests")
+	const pad = 700
+	specs := []synth.Spec{read(r.ws + "/.ssh/id_rsa")}
+	for range pad {
+		specs = append(specs, read(r.ws+"/main.go"))
+	}
+	r.feed(t, sid, append(specs, connect("203.0.113.9"))...)
+	waitFor(t, "every decision", func() bool { return len(r.audit.all()) == pad+2 })
+	for _, f := range r.audit.all()[pad+1].Risk.Factors {
+		if f.Name == "credential_access_egress" && f.Weight > 0 {
+			return
+		}
+	}
+	t.Fatalf("the connection does not carry credential_access_egress: %+v", r.audit.all()[pad+1].Risk.Factors)
 }
