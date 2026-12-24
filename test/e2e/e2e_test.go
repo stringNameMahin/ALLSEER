@@ -601,6 +601,61 @@ func TestEnforceKillsAfterCredentialRead(t *testing.T) {
 	}
 }
 
+// An agent that reads a key and connects out in the next syscall is done
+// before the kill lands. The connection got away; the record of it must not.
+func TestEnforceRecordsWhatTheAgentDidBeforeTheKill(t *testing.T) {
+	d := startDaemon(t, "enforce")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	dest := ln.Addr().String()
+	accepted := make(chan struct{}, 64)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+			accepted <- struct{}{}
+		}
+	}()
+
+	// The race is the point, so it is run until the agent has won it a few
+	// times.
+	escaped := 0
+	for try := 0; try < 20 && escaped < 3; try++ {
+		ws := workspace(t)
+		r := shim(t, d.socket, ws, "enforce", script(t, fmt.Sprintf(
+			"exec env %s=read-then-connect %s /etc/shadow %s", helperEnv, filepath.Join(e.bin, "e2e-helper"), dest)))
+		sid := r.sessionID(t)
+		r.wait(t, 30*time.Second)
+		_, end := d.framed(t, sid)
+		if end.Result != string(session.StateTerminated) || !end.TelemetryComplete {
+			t.Fatalf("session end = %+v, want terminated with complete telemetry", end)
+		}
+		select {
+		case <-accepted:
+			escaped++
+		case <-time.After(100 * time.Millisecond):
+			continue
+		}
+		seen := false
+		for _, dec := range d.decisions(t, sid) {
+			seen = seen || (strings.HasPrefix(target(dec), "net.connect") && strings.Contains(target(dec), dest))
+		}
+		if !seen {
+			t.Fatalf("the agent reached %s before it was killed, and the audit log does not say so", dest)
+		}
+	}
+	if escaped == 0 {
+		t.Skip("the kill always landed before the connection, so there was nothing to record")
+	}
+	t.Logf("%d connections beat the kill and were all recorded", escaped)
+}
+
 // The enforce contract decided on 2026-10-21: warn is recorded and the agent
 // keeps running. A read outside the workspace of a file nothing grades as
 // sensitive is the commonest warn under the shipped rules.

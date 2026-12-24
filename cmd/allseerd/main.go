@@ -173,7 +173,9 @@ func run(args []string) int {
 	})
 	leftovers := sweep(ctx, log, mgr)
 
-	tel, err := newTelemetry(ctx, cfg.Telemetry)
+	// Not the signal's context: a shutdown still reads the last events of the
+	// sessions it ends, and Close stops the stream after that.
+	tel, err := newTelemetry(context.WithoutCancel(ctx), cfg.Telemetry)
 	if err != nil {
 		log.Error("telemetry failed to start; refusing to govern", "err", err)
 		return 1

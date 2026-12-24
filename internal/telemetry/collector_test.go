@@ -332,3 +332,58 @@ func TestCollectorCloseEndsTheStream(t *testing.T) {
 		t.Fatalf("second Close = %v", err)
 	}
 }
+
+// A loss after a session's last event travels on no event, so the end of the
+// session asks for it. The poll never fires here: asking reads the counter.
+func TestCollectorTakeLossReportsWhatNoEventCarried(t *testing.T) {
+	f := newFakeLoader()
+	c, err := telemetry.NewLiveCollector(telemetry.Config{EventChannelSize: 16},
+		telemetry.CollectorOptions{Loader: f, Enrichers: []telemetry.Enricher{}, DropPoll: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	_ = c.AttachCgroup(ctx, "a", 1, 0)
+	_ = c.AttachCgroup(ctx, "b", 2, 0)
+
+	f.mu.Lock()
+	f.drops = 7
+	f.mu.Unlock()
+	if n := c.TakeLoss(ctx, "a"); n != 7 {
+		t.Fatalf("TakeLoss = %d, want 7", n)
+	}
+	if n := c.TakeLoss(ctx, "a"); n != 0 {
+		t.Fatalf("a second TakeLoss = %d, want 0", n)
+	}
+	// Taking it for one session leaves it for the other, once.
+	f.push(t, open(11, 1, 2, "/b"))
+	if e := next(t, c); e.Dropped != 7 {
+		t.Fatalf("Dropped = %d for the other session, want 7", e.Dropped)
+	}
+	if n := c.TakeLoss(ctx, "b"); n != 0 {
+		t.Fatalf("TakeLoss after the event reported it = %d, want 0", n)
+	}
+	if n := c.TakeLoss(ctx, "unknown"); n != 0 {
+		t.Fatalf("TakeLoss for an unknown session = %d", n)
+	}
+	if st := c.CollectorStats(); st.KernelDrops != 7 {
+		t.Fatalf("KernelDrops = %d, want 7 counted once", st.KernelDrops)
+	}
+}
+
+// A record nothing can read names no session, so every session is told.
+func TestCollectorChargesUnreadableRecordsToSessions(t *testing.T) {
+	f := newFakeLoader()
+	c := startCollector(t, f, 16)
+	ctx := context.Background()
+	_ = c.AttachCgroup(ctx, "a", 1, 0)
+	f.raw <- []byte("not a record")
+	f.push(t, open(10, 1, 1, "/a"))
+	if e := next(t, c); e.Dropped != 1 {
+		t.Fatalf("Dropped = %d after an unreadable record, want 1", e.Dropped)
+	}
+}

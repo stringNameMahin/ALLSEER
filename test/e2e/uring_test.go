@@ -35,9 +35,39 @@ func helperMain(name string, args []string) int {
 			return 1
 		}
 		return 0
+	case "read-then-connect":
+		if len(args) != 2 {
+			fmt.Fprintln(os.Stderr, "usage: read-then-connect PATH ADDR:PORT")
+			return 2
+		}
+		if err := readThenConnect(args[0], args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, "read-then-connect:", err)
+			return 1
+		}
+		return 0
 	}
 	fmt.Fprintf(os.Stderr, "unknown helper %q\n", name)
 	return 2
+}
+
+// readThenConnect opens a file and connects out in the next syscalls, which is
+// as little time as an agent can leave between the two.
+func readThenConnect(path, addr string) error {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return err
+	}
+	runtime.LockOSThread()
+	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(s)
+	to := &syscall.SockaddrInet4{Port: int(ap.Port()), Addr: ap.Addr().As4()}
+	if fd, err := syscall.Open(path, syscall.O_RDONLY, 0); err == nil {
+		defer syscall.Close(fd)
+	}
+	return syscall.Connect(s, to)
 }
 
 var errNoUring = fmt.Errorf("io_uring is unavailable")

@@ -115,6 +115,11 @@ type LiveCollector struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
+	// pollMu serialises reads of the kernel's drop counter; lastKernel is the
+	// value already charged. Taken before mu, never after.
+	pollMu     sync.Mutex
+	lastKernel uint64
+
 	received     atomic.Uint64
 	decodeErrs   atomic.Uint64
 	kernelDrops  atomic.Uint64
@@ -436,14 +441,13 @@ func (c *LiveCollector) run(ctx context.Context, raw <-chan []byte) {
 
 	tick := time.NewTicker(c.dropPoll)
 	defer tick.Stop()
-	var lastKernel uint64
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			lastKernel = c.pollKernelDrops(ctx, lastKernel)
+			c.pollKernelDrops(ctx)
 		case rec, ok := <-raw:
 			if !ok {
 				return
@@ -455,27 +459,53 @@ func (c *LiveCollector) run(ctx context.Context, raw <-chan []byte) {
 
 // pollKernelDrops charges new kernel ring losses to every attached session.
 // The kernel counter is global, so any session may have lost a record.
-func (c *LiveCollector) pollKernelDrops(ctx context.Context, last uint64) uint64 {
+func (c *LiveCollector) pollKernelDrops(ctx context.Context) {
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
 	n, err := c.loader.ReadCounter(ctx, MapRingbufDrops)
-	if err != nil || n <= last {
-		return last
+	if err != nil || n <= c.lastKernel {
+		return
 	}
-	delta := n - last
+	delta := n - c.lastKernel
+	c.lastKernel = n
 	c.kernelDrops.Add(delta)
+	c.chargeAll(delta)
+}
+
+// chargeAll charges n lost records to every attached session, for a loss
+// that cannot be tied to one.
+func (c *LiveCollector) chargeAll(n uint64) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, s := range c.sessions {
 		if !s.detached {
-			s.pending += delta
+			s.pending += n
 		}
 	}
-	c.mu.Unlock()
+}
+
+// TakeLoss returns the records lost for a session that no delivered event has
+// carried yet, and forgets them. It reads the kernel's counter first, so a
+// loss just before the session ended is included.
+func (c *LiveCollector) TakeLoss(ctx context.Context, sessionID string) uint64 {
+	c.pollKernelDrops(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[sessionID]
+	if s == nil {
+		return 0
+	}
+	n := s.pending
+	s.pending = 0
 	return n
 }
 
 func (c *LiveCollector) handle(ctx context.Context, rec []byte) {
 	ev, err := c.decoder.Decode(rec)
 	if err != nil {
+		// The record names no session once it cannot be decoded.
 		c.decodeErrs.Add(1)
+		c.chargeAll(1)
 		return
 	}
 	c.received.Add(1)

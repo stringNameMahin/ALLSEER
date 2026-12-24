@@ -1255,3 +1255,17 @@ func TestUnmatchedConnectsAreBounded(t *testing.T) {
 			len(sum.UnmatchedConnectTargets), n, maxUnmatchedReported)
 	}
 }
+
+// A loss with no event to carry it still breaks completeness.
+func TestRecordLossBreaksCompleteness(t *testing.T) {
+	st := NewState("s-1", nil)
+	st.RecordLoss(0)
+	if !st.TelemetryComplete() {
+		t.Error("a loss of zero records broke completeness")
+	}
+	st.RecordLoss(3)
+	if st.TelemetryComplete() || st.DroppedEvents() != 3 {
+		t.Errorf("complete %v, dropped %d after losing 3", st.TelemetryComplete(), st.DroppedEvents())
+	}
+	(*MemoryState)(nil).RecordLoss(1)
+}

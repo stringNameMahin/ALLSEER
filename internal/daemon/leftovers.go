@@ -43,7 +43,7 @@ func (d *Daemon) noteLeftovers(sw containment.SweepResult) {
 		if g, err := d.groups.Leftover(name); err == nil {
 			r.PIDs = pids32(g)
 		}
-		d.record(context.Background(), r)
+		_ = d.record(context.Background(), r)
 	}
 }
 
@@ -119,7 +119,7 @@ func (d *Daemon) thawLeftover(ctx context.Context, peer ipc.Peer, name string) e
 		return ipc.Errorf(ipc.ErrCodeInternal, "thawing %q: %v", name, err)
 	}
 	d.log.Warn("leftover session cgroup thawed; its processes run ungoverned", "session", name, "by", peer.UID)
-	d.record(ctx, decision.Leftover{SessionID: name, Timestamp: d.now().UTC(), Action: decision.LeftoverThawed,
+	_ = d.record(ctx, decision.Leftover{SessionID: name, Timestamp: d.now().UTC(), Action: decision.LeftoverThawed,
 		PIDs: pids, By: d.host.UserName(peer.UID)})
 	return nil
 }
@@ -141,7 +141,7 @@ func (d *Daemon) killLeftover(ctx context.Context, peer ipc.Peer, name string) e
 	delete(d.leftovers, name)
 	d.mu.Unlock()
 	d.log.Info("leftover session cgroup killed", "session", name, "by", peer.UID)
-	d.record(ctx, decision.Leftover{SessionID: name, Timestamp: d.now().UTC(), Action: decision.LeftoverKilled,
+	_ = d.record(ctx, decision.Leftover{SessionID: name, Timestamp: d.now().UTC(), Action: decision.LeftoverKilled,
 		PIDs: pids, By: d.host.UserName(peer.UID)})
 	return nil
 }

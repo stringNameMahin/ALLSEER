@@ -634,6 +634,14 @@ func (s *MemoryState) DroppedEvents() uint64 {
 	return s.droppedEvents.Load()
 }
 
+// RecordLoss adds records known to be lost that no event reported, such as
+// those lost after the session's last delivered event.
+func (s *MemoryState) RecordLoss(n uint64) {
+	if s != nil && n > 0 {
+		s.droppedEvents.Add(n)
+	}
+}
+
 // TelemetryComplete reports whether the event stream had no recorded loss.
 //
 // False qualifies every conclusion drawn from the session, including the

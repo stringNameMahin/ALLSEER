@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/config"
 	"github.com/stringNameMahin/ALLSEER/internal/envelope"
@@ -305,7 +304,7 @@ func (d *Daemon) refuse(method string, peer ipc.Peer, sid, why string) {
 	d.mu.Unlock()
 	d.log.Warn("control request refused", "method", method, "pid", peer.PID, "uid", peer.UID,
 		"session", sid, "reason", why)
-	d.record(context.Background(), decision.ControlRefused{
+	_ = d.record(context.Background(), decision.ControlRefused{
 		Timestamp: d.now().UTC(), Method: method, PID: peer.PID, UID: peer.UID, SessionID: sid, Reason: why,
 	})
 }
@@ -342,11 +341,16 @@ func (d *Daemon) liveCounts(uid uint32) (total, mine int) {
 	return total, mine
 }
 
-// reserveSlot holds a place under the session caps while a session is being
-// created. The count and the reservation are taken under one lock, and the
-// reservation is held until the manager has the session, so concurrent
-// creates cannot pass the check together. The returned func releases it.
-func (d *Daemon) reserveSlot(peer ipc.Peer) (func(), error) {
+// slot is a place under the session caps, held while a session is being
+// created. The count and the reservation are taken under one lock, so
+// concurrent creates cannot pass the check together.
+type slot struct {
+	d    *Daemon
+	uid  uint32
+	held bool
+}
+
+func (d *Daemon) reserveSlot(peer ipc.Peer) (*slot, error) {
 	d.slots.Lock()
 	defer d.slots.Unlock()
 	total, mine := d.liveCounts(peer.UID)
@@ -361,14 +365,37 @@ func (d *Daemon) reserveSlot(peer ipc.Peer) (func(), error) {
 	}
 	d.creating++
 	d.creatingBy[peer.UID]++
-	return func() {
-		d.slots.Lock()
-		defer d.slots.Unlock()
-		d.creating--
-		if d.creatingBy[peer.UID]--; d.creatingBy[peer.UID] <= 0 {
-			delete(d.creatingBy, peer.UID)
-		}
-	}, nil
+	return &slot{d: d, uid: peer.UID, held: true}, nil
+}
+
+// fill registers the session the slot was held for. Both happen under the
+// lock the count is taken under, so the session is never counted twice.
+func (s *slot) fill(register func() error) error {
+	s.d.slots.Lock()
+	defer s.d.slots.Unlock()
+	if err := register(); err != nil {
+		return err
+	}
+	s.drop()
+	return nil
+}
+
+// release gives the slot back if it was not filled.
+func (s *slot) release() {
+	s.d.slots.Lock()
+	defer s.d.slots.Unlock()
+	s.drop()
+}
+
+func (s *slot) drop() {
+	if !s.held {
+		return
+	}
+	s.held = false
+	s.d.creating--
+	if s.d.creatingBy[s.uid]--; s.d.creatingBy[s.uid] <= 0 {
+		delete(s.d.creatingBy, s.uid)
+	}
 }
 
 func (d *Daemon) perUserLimit() int {
@@ -382,7 +409,7 @@ func (d *Daemon) perUserLimit() int {
 // was created. Left alone it would hold a slot, and an approved envelope,
 // until it expired.
 func (d *Daemon) abandon(ctx context.Context, sid string, result session.State, reason string) {
-	if err := d.onLoop(ctx, func() { d.failSessionAs(ctx, sid, result, reason) }); err != nil {
+	if err := d.endAndWait(ctx, sid, result, reason); err != nil {
 		d.log.Warn("ending an abandoned session", "session", sid, "err", err)
 	}
 }
@@ -422,11 +449,11 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	if req.Mode != "" && !config.ValidMode(req.Mode) {
 		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown mode %q", req.Mode)
 	}
-	release, err := d.reserveSlot(peer)
+	place, err := d.reserveSlot(peer)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer place.release()
 	// Enforce runs with nobody watching, so the degraded-telemetry warning
 	// would reach no one and the session would read as fully governed.
 	// Interactive and monitor sessions still run, and warn.
@@ -486,14 +513,19 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	}
 
 	mode := config.Restrict(d.cfg.Policy.DefaultMode, req.Mode)
-	if _, err := d.manager.Create(ctx, session.CreateRequest{
-		Envelope: res.Envelope, Prompt: an.Record.RawPrompt, WorkspaceRoot: ws, Mode: mode, AgentIdentity: req.AgentIdentity,
+	if err := place.fill(func() error {
+		if _, err := d.manager.Create(ctx, session.CreateRequest{
+			Envelope: res.Envelope, Prompt: an.Record.RawPrompt, WorkspaceRoot: ws, Mode: mode, AgentIdentity: req.AgentIdentity,
+		}); err != nil {
+			return err
+		}
+		d.mu.Lock()
+		d.sessions[sid] = &sessionInfo{owner: peer, created: d.now()}
+		d.mu.Unlock()
+		return nil
 	}); err != nil {
 		return nil, err
 	}
-	d.mu.Lock()
-	d.sessions[sid] = &sessionInfo{owner: peer, created: d.now()}
-	d.mu.Unlock()
 	if err := d.manager.Seal(ctx, sid); err != nil {
 		d.abandon(ctx, sid, session.StateFailed, "sealing the envelope: "+err.Error())
 		return nil, err
@@ -544,7 +576,7 @@ func (d *Daemon) approveEnvelope(ctx context.Context, peer ipc.Peer, req ipc.App
 		if req.Reason != "" {
 			reason += ": " + req.Reason
 		}
-		return d.onLoop(ctx, func() { d.failSessionAs(ctx, req.SessionID, session.StateTerminated, reason) })
+		return d.endAndWait(ctx, req.SessionID, session.StateTerminated, reason)
 	}
 	return d.manager.Approve(ctx, req.SessionID, ece.ApprovalRecord{
 		ApprovedBy: d.host.UserName(peer.UID), ApprovedAt: d.now().UTC(), Method: "allseer-shim", Modifications: req.Modifications,
@@ -606,12 +638,20 @@ func (d *Daemon) startSession(ctx context.Context, peer ipc.Peer, req ipc.StartS
 		return refused(ipc.Errorf(ipc.ErrCodeTelemetryFailed, "creating the session cgroup: %v", err))
 	}
 	fail := func(stage string, err error) error {
-		_ = d.tel.DetachSession(ctx, req.SessionID)
-		_ = g.Kill(ctx)
-		_ = g.Remove()
-		_ = d.onLoop(ctx, func() {
-			d.failSessionAs(ctx, req.SessionID, session.StateFailed, stage+": "+err.Error())
-		})
+		// The held child has run nothing. If it cannot be killed, ending the
+		// session tries again and leaves the group where it can be found.
+		left := g
+		if err := g.Kill(ctx); err == nil {
+			_ = d.tel.DetachSession(ctx, req.SessionID)
+			_ = g.Remove()
+			left = nil
+		}
+		d.mu.Lock()
+		if info := d.sessions[req.SessionID]; info != nil {
+			info.group = left
+		}
+		d.mu.Unlock()
+		d.abandon(ctx, req.SessionID, session.StateFailed, stage+": "+err.Error())
 		return ipc.Errorf(ipc.ErrCodeTelemetryFailed, "%s: %v", stage, err)
 	}
 	if err := g.Adopt(int(req.RootPID)); err != nil {
@@ -632,7 +672,9 @@ func (d *Daemon) startSession(ctx context.Context, peer ipc.Peer, req ipc.StartS
 		d.mu.Lock()
 		owner := d.sessions[req.SessionID].owner.UID
 		d.mu.Unlock()
-		d.record(ctx, d.sessionStart(s, owner, g.CgroupID()))
+		if err := d.record(ctx, d.sessionStart(s, owner, g.CgroupID())); err != nil {
+			return fail("writing the session's audit record", err)
+		}
 	}
 	d.log.Info("session started", "session", req.SessionID, "root_pid", req.RootPID, "cgroup", g.CgroupID())
 	return nil
@@ -647,20 +689,8 @@ func (d *Daemon) endSession(ctx context.Context, peer ipc.Peer, req ipc.EndSessi
 		return nil, err
 	}
 	if !session.IsTerminal(s.State) {
-		d.mu.Lock()
-		if info := d.sessions[req.SessionID]; info != nil {
-			info.ending = true
-		}
-		d.mu.Unlock()
-		// Let events already in the ring reach the pipeline first.
-		select {
-		case <-time.After(d.settle):
-		case <-ctx.Done():
-		}
 		reason := fmt.Sprintf("agent exited with code %d", req.ExitCode)
-		if err := d.onLoop(ctx, func() {
-			d.failSessionAs(ctx, req.SessionID, session.StateCompleted, reason)
-		}); err != nil {
+		if err := d.endAndWait(ctx, req.SessionID, session.StateCompleted, reason); err != nil {
 			return nil, err
 		}
 	}
@@ -685,22 +715,10 @@ func (d *Daemon) cancelSession(ctx context.Context, peer ipc.Peer, req ipc.Cance
 	if req.Reason != "" {
 		reason += ": " + req.Reason
 	}
-	if s.State == session.StateActive || s.State == session.StateSuspended {
-		d.mu.Lock()
-		if info := d.sessions[req.SessionID]; info != nil {
-			info.ending = true
-		}
-		d.mu.Unlock()
-		select {
-		case <-time.After(d.settle):
-		case <-ctx.Done():
-		}
-	} else {
+	if s.State != session.StateActive && s.State != session.StateSuspended {
 		reason += " (before the agent started)"
 	}
-	if err := d.onLoop(ctx, func() {
-		d.failSessionAs(ctx, req.SessionID, session.StateTerminated, reason)
-	}); err != nil {
+	if err := d.endAndWait(ctx, req.SessionID, session.StateTerminated, reason); err != nil {
 		return nil, err
 	}
 	d.log.Info("session cancelled", "session", req.SessionID, "by", peer.UID, "reason", reason)

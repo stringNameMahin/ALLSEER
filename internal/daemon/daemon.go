@@ -39,6 +39,9 @@ type Telemetry interface {
 	DetachSession(ctx context.Context, sessionID string) error
 	Coverage() telemetry.Coverage
 	CollectorStats() telemetry.CollectorStats
+	// TakeLoss returns the records lost for a session that no event has
+	// reported yet, and forgets them.
+	TakeLoss(ctx context.Context, sessionID string) uint64
 }
 
 // SessionGroup is one session's cgroup.
@@ -153,6 +156,12 @@ type Daemon struct {
 	control chan func()
 	started time.Time
 
+	// Owned by the dispatch goroutine: the sessions being ended, how many
+	// events have been handled, and whether the stream has closed.
+	draining     map[string]*drain
+	handled      uint64
+	eventsClosed bool
+
 	// refusals counts control requests rejected because the caller was itself
 	// governed, or could not be located.
 	refusals int
@@ -254,6 +263,7 @@ func New(o Options) (*Daemon, error) {
 		leftovers: make(map[string]bool),
 
 		creatingBy: make(map[uint32]int),
+		draining:   make(map[string]*drain),
 	}
 	d.manager = session.NewManager(session.ManagerConfig{
 		RequireApproval: o.Config.Envelope.RequireApproval,
@@ -305,6 +315,7 @@ func (d *Daemon) emit(ctx context.Context, dec decision.Decision) error {
 		d.sinkErrors++
 		d.mu.Unlock()
 		d.log.Error("audit write failed", "session", dec.SessionID, "decision", dec.ID, "err", err)
+		d.auditLost(dec.SessionID, err)
 	}
 	owner, known := d.ownerOf(dec.SessionID)
 	d.hub.publish(dec, owner, known)
@@ -322,14 +333,16 @@ func (d *Daemon) ownerOf(sid string) (uint32, bool) {
 }
 
 // record writes a session-level record. A failed write is counted and logged
-// like a failed decision write; it does not stop governance.
-func (d *Daemon) record(ctx context.Context, r decision.Record) {
-	if err := d.audit.EmitRecord(ctx, r); err != nil {
+// like a failed decision write; the caller decides what it means.
+func (d *Daemon) record(ctx context.Context, r decision.Record) error {
+	err := d.audit.EmitRecord(ctx, r)
+	if err != nil {
 		d.mu.Lock()
 		d.sinkErrors++
 		d.mu.Unlock()
 		d.log.Error("audit write failed", "record", r.RecordKind(), "err", err)
 	}
+	return err
 }
 
 // Run dispatches events until ctx ends or the telemetry stream ends. The
@@ -340,6 +353,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer tick.Stop()
 	events := d.tel.Events()
 	for {
+		var pump <-chan time.Time
+		if len(d.draining) > 0 {
+			pump = time.After(drainEvery)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -347,17 +364,24 @@ func (d *Daemon) Run(ctx context.Context) error {
 			fn()
 		case <-tick.C:
 			d.reapOrphans(ctx)
+		case <-pump:
 		case e, ok := <-events:
 			if !ok {
+				d.eventsClosed = true
 				d.failAll(context.Background(), "telemetry stream ended")
 				return ErrTelemetryLost
 			}
 			d.handleEvent(ctx, &e)
 		}
+		d.pumpDrains(ctx, false)
 	}
 }
 
 func (d *Daemon) handleEvent(ctx context.Context, e *event.Event) {
+	d.handled++
+	if dr := d.draining[e.SessionID]; dr != nil {
+		dr.last, dr.mark = time.Now(), 0
+	}
 	if e.Dropped > 0 && d.cfg.Telemetry.FailClosedOnDrop {
 		d.log.Warn("telemetry gap in session", "session", e.SessionID, "dropped", e.Dropped)
 	}
@@ -383,42 +407,6 @@ func (d *Daemon) onLoop(ctx context.Context, fn func()) error {
 	}
 }
 
-// finish ends a session: detaches telemetry, kills whatever is left of its
-// tree, removes its cgroup, and records the outcome. Must run on the loop.
-func (d *Daemon) finish(ctx context.Context, sid string, result session.State, reason string) {
-	d.mu.Lock()
-	info := d.sessions[sid]
-	d.mu.Unlock()
-
-	_ = d.tel.DetachSession(ctx, sid)
-	if info != nil && info.group != nil {
-		if err := info.group.Kill(ctx); err != nil {
-			d.log.Error("killing session tree", "session", sid, "err", err)
-		}
-		if err := info.group.Remove(); err != nil {
-			d.log.Warn("removing session cgroup", "session", sid, "err", err)
-		}
-	}
-	d.approvals.cancelSession(sid)
-
-	out := session.Outcome{Result: result, Reason: reason}
-	if st, ok := d.manager.State(sid); ok {
-		if ms, ok := st.(*session.MemoryState); ok {
-			out = ms.Outcome(reason)
-			out.Result = result
-			if !out.TelemetryComplete && result == session.StateCompleted {
-				out.Reason += "; telemetry was incomplete"
-			}
-		}
-	}
-	if err := d.manager.End(ctx, sid, out); err != nil {
-		d.log.Warn("ending session", "session", sid, "err", err)
-	}
-	d.record(ctx, d.sessionEnd(ctx, sid, out))
-	d.dispatch.Release(sid)
-	d.log.Info("session ended", "session", sid, "result", result, "reason", reason)
-}
-
 // forget drops what the daemon kept for a session the manager evicted.
 func (d *Daemon) forget(sid string) {
 	d.mu.Lock()
@@ -431,16 +419,18 @@ func (d *Daemon) failSession(ctx context.Context, sid, reason string) {
 	if err != nil || session.IsTerminal(s.State) {
 		return
 	}
-	d.finish(ctx, sid, session.StateFailed, reason)
+	d.beginEnd(ctx, sid, session.StateFailed, reason)
 }
 
+// failAll ends every live session as failed and waits for their last events.
 func (d *Daemon) failAll(ctx context.Context, reason string) {
 	list, _ := d.manager.List(ctx, session.Filter{})
 	for _, s := range list {
 		if !session.IsTerminal(s.State) {
-			d.finish(ctx, s.ID, session.StateFailed, reason)
+			d.beginEnd(ctx, s.ID, session.StateFailed, reason)
 		}
 	}
+	d.drainAll(ctx)
 }
 
 // Shutdown ends every live session as failed and kills its tree. An agent is
@@ -487,7 +477,7 @@ func (d *Daemon) reapOrphans(ctx context.Context) {
 	d.mu.Unlock()
 	for _, sid := range due {
 		if s, err := d.manager.Get(ctx, sid); err == nil && !session.IsTerminal(s.State) {
-			d.finish(ctx, sid, session.StateCompleted, "process tree exited and no shim ended the session")
+			d.beginEnd(ctx, sid, session.StateCompleted, "process tree exited and no shim ended the session")
 		}
 	}
 	for _, sid := range stale {
@@ -495,7 +485,7 @@ func (d *Daemon) reapOrphans(ctx context.Context) {
 		if err != nil || session.IsTerminal(s.State) || s.State == session.StateActive || s.State == session.StateSuspended {
 			continue
 		}
-		d.finish(ctx, sid, session.StateTerminated,
+		d.beginEnd(ctx, sid, session.StateTerminated,
 			fmt.Sprintf("the agent was not started within %s of the session being created", ttl))
 	}
 }

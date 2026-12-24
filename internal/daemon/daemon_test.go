@@ -39,6 +39,8 @@ type fakeTel struct {
 	degraded bool
 	// unobservable is what the host lost; observe should not list it.
 	unobservable []capability.Kind
+	// loss is what TakeLoss reports, once, for whichever session asks.
+	loss uint64
 }
 
 func newFakeTel() *fakeTel {
@@ -53,6 +55,13 @@ func (f *fakeTel) Start(context.Context) error              { return nil }
 func (f *fakeTel) Close() error                             { return nil }
 func (f *fakeTel) Stats() event.SourceStats                 { return event.SourceStats{} }
 func (f *fakeTel) CollectorStats() telemetry.CollectorStats { return telemetry.CollectorStats{} }
+func (f *fakeTel) TakeLoss(context.Context, string) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := f.loss
+	f.loss = 0
+	return n
+}
 func (f *fakeTel) Coverage() telemetry.Coverage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -202,6 +211,8 @@ func (g *fakeGroup) state() (frozen, killed bool) {
 type fakeGroups struct {
 	mu     sync.Mutex
 	groups map[string]*fakeGroup
+	// setup, when set, sees each group as it is created.
+	setup func(*fakeGroup)
 	// governed maps pids inside a session cgroup to the session holding them.
 	// govErr makes the lookup fail, which is how the fail-closed path is
 	// exercised.
@@ -216,6 +227,9 @@ func (f *fakeGroups) Create(sid string) (SessionGroup, error) {
 		return nil, containment.ErrExists
 	}
 	g := &fakeGroup{id: uint64(1000 + len(f.groups))}
+	if f.setup != nil {
+		f.setup(g)
+	}
 	f.groups[sid] = g
 	return g, nil
 }
@@ -267,11 +281,16 @@ type memSink struct {
 	// kinds is every line in the order it was written.
 	kinds  []decision.RecordKind
 	recErr error
+	// decErr fails decision writes.
+	decErr error
 }
 
 func (s *memSink) Emit(_ context.Context, d decision.Decision) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.decErr != nil {
+		return s.decErr
+	}
 	s.got = append(s.got, d)
 	s.kinds = append(s.kinds, decision.RecordDecision)
 	return nil
@@ -312,6 +331,8 @@ type rig struct {
 	audit  *memSink
 	client *ipc.SocketClient
 	ws     string
+	// stop ends Run and waits for it.
+	stop func()
 }
 
 func newRig(t *testing.T, mode policy.Mode, timeout time.Duration) *rig {
@@ -362,7 +383,9 @@ func newRigWith(t *testing.T, mode policy.Mode, timeout time.Duration, setup fun
 		t.Fatalf("self-test against a working fake probe: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { _ = r.d.Run(ctx) }()
+	ran := make(chan struct{})
+	go func() { defer close(ran); _ = r.d.Run(ctx) }()
+	r.stop = func() { cancel(); <-ran }
 	srv := &ipc.SocketServer{Path: filepath.Join(t.TempDir(), "d.sock"), Mode: 0o600, Handler: r.d}
 	if err := srv.Listen(); err != nil {
 		t.Fatal(err)
@@ -819,10 +842,10 @@ func TestDeniedSessionIsNotThawedByALaterApproval(t *testing.T) {
 	}
 
 	waitFor(t, "the kill after the denial", func() bool { _, k := r.groups.get(sid).state(); return k })
-	s, _ := r.client.GetSession(ctx, sid)
-	if s == nil || s.State != session.StateTerminated {
-		t.Fatalf("session state = %v, want terminated", s)
-	}
+	waitFor(t, "the session to end", func() bool {
+		s, _ := r.client.GetSession(ctx, sid)
+		return s != nil && s.State == session.StateTerminated
+	})
 	// Still frozen, never resumed: a thaw here is the reversal this guards.
 	if f, _ := r.groups.get(sid).state(); !f {
 		t.Fatal("the denied session was thawed by the later approval")

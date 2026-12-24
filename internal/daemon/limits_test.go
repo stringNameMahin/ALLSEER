@@ -315,3 +315,29 @@ func TestHubCapsStreamsAndDropsLaggards(t *testing.T) {
 		t.Fatalf("a dropped stream still holds its slot: %v", err)
 	}
 }
+
+// A slot stops counting the moment its session does. Counted twice, even for
+// an instant, a session costs another user's create its place.
+func TestFilledSlotIsNotCountedTwice(t *testing.T) {
+	r := newRig(t, policy.ModeMonitor, time.Minute)
+	peer := ipc.Peer{UID: 4321}
+	reserved := func() int {
+		r.d.slots.Lock()
+		defer r.d.slots.Unlock()
+		return r.d.creating + r.d.creatingBy[peer.UID]
+	}
+	place, err := r.d.reserveSlot(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := place.fill(func() error { return errors.New("not registered") }); err == nil || reserved() != 2 {
+		t.Fatalf("fill = %v with %d reserved, want the slot kept until it is released", err, reserved())
+	}
+	if err := place.fill(func() error { return nil }); err != nil || reserved() != 0 {
+		t.Fatalf("fill = %v with %d still reserved", err, reserved())
+	}
+	place.release()
+	if n := reserved(); n != 0 {
+		t.Fatalf("releasing a filled slot left %d reserved", n)
+	}
+}

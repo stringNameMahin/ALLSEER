@@ -255,15 +255,32 @@ func TestEndRecordReportsIncompleteTelemetry(t *testing.T) {
 	}
 }
 
-// A record the log could not take is counted where an operator looks.
-func TestFailedRecordWritesAreReportedInStatus(t *testing.T) {
+// A session whose start cannot be recorded does not start, and the failed
+// write is counted where an operator looks.
+func TestSessionThatCannotBeRecordedDoesNotStart(t *testing.T) {
 	r := newRig(t, policy.ModeMonitor, time.Minute)
+	ctx := context.Background()
 	r.audit.mu.Lock()
 	r.audit.recErr = errors.New("disk full")
 	r.audit.mu.Unlock()
-	r.start(t, "run the go tests")
+	resp, err := r.client.CreateSession(ctx, ipc.CreateSessionRequest{Prompt: "run the go tests", WorkspaceRoot: r.ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.client.ApproveEnvelope(ctx, ipc.ApproveEnvelopeRequest{SessionID: resp.SessionID, Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.client.StartSession(ctx, resp.SessionID, 4242); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("start with an unwritable audit log = %v, want refused naming the failure", err)
+	}
+	if _, killed := r.groups.get(resp.SessionID).state(); !killed {
+		t.Fatal("the held agent was not killed")
+	}
+	if s, err := r.client.GetSession(ctx, resp.SessionID); err != nil || s.State != session.StateFailed {
+		t.Fatalf("session = %+v, %v, want failed", s, err)
+	}
 
-	st, err := r.client.Status(context.Background())
+	st, err := r.client.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

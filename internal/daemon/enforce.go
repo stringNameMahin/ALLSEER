@@ -60,6 +60,9 @@ func (e *Enforcer) react(ctx context.Context, d decision.Decision) decision.Deci
 	if d.Action != ece.ActionRequestApproval && d.Action != ece.ActionBlock {
 		return d
 	}
+	if e.d.draining[d.SessionID] != nil {
+		return note(d, false, "the session was already being ended when this was judged")
+	}
 	b, ok := e.d.manager.Binding(d.SessionID)
 	if !ok || !session.AcceptsEvents(b.Lifecycle) {
 		return d
@@ -122,21 +125,14 @@ func (e *Enforcer) terminate(ctx context.Context, d decision.Decision, why strin
 			what += "; freezing it instead also failed: " + ferr.Error()
 		}
 		d = note(d, applied, what)
-		e.d.later(func() {
-			e.d.failSessionAs(context.Background(), sid, session.StateFailed,
-				"containment failed: "+err.Error())
-		})
+		e.d.beginEnd(ctx, sid, session.StateFailed, "containment failed: "+err.Error())
 		return d
 	}
 	d = note(d, true, "session process tree killed: "+why)
-	if st, ok := e.d.manager.State(sid); ok {
-		if ms, ok := st.(*session.MemoryState); ok {
-			ms.MarkEnforced(&d)
-		}
+	if ms := e.d.stateOf(sid); ms != nil {
+		ms.MarkEnforced(&d)
 	}
-	e.d.later(func() {
-		e.d.failSessionAs(context.Background(), sid, session.StateTerminated, "terminated: "+why)
-	})
+	e.d.startDrain(ctx, sid, session.StateTerminated, "terminated: "+why, false)
 	return d
 }
 
@@ -203,12 +199,4 @@ func (d *Daemon) later(fn func()) {
 	default:
 		go func() { d.control <- fn }()
 	}
-}
-
-func (d *Daemon) failSessionAs(ctx context.Context, sid string, result session.State, reason string) {
-	s, err := d.manager.Get(ctx, sid)
-	if err != nil || session.IsTerminal(s.State) {
-		return
-	}
-	d.finish(ctx, sid, result, reason)
 }

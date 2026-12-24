@@ -181,23 +181,20 @@ func (a *approvals) resolve(ctx context.Context, resp decision.ApprovalResponse)
 	}
 	// Written before the answer takes effect, so a resumed session's next
 	// decisions follow it in the log.
-	a.d.record(ctx, decision.Approval{
+	if err := a.d.record(ctx, decision.Approval{
 		SessionID: sid, Timestamp: at.UTC(), RequestID: resp.RequestID, DecisionID: p.req.Decision.ID,
 		Approved: resp.Approved, RespondedBy: resp.RespondedBy, TimedOut: resp.TimedOut,
 		Reason: resp.Reason, Effect: effect,
-	})
+	}); err != nil {
+		a.d.auditLost(sid, err)
+	}
 
 	if !resp.Approved {
 		reason := fmt.Sprintf("approval %s denied by %s", resp.RequestID, resp.RespondedBy)
 		if resp.TimedOut {
 			reason = fmt.Sprintf("approval %s timed out", resp.RequestID)
 		}
-		a.d.later(func() {
-			if g := a.d.groupOf(sid); g != nil {
-				_ = g.Kill(ctx)
-			}
-			a.d.failSessionAs(context.Background(), sid, session.StateTerminated, reason)
-		})
+		a.d.later(func() { a.d.beginEnd(context.Background(), sid, session.StateTerminated, reason) })
 		return true
 	}
 	if terminating {
