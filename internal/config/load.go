@@ -137,12 +137,9 @@ func Validate(c *Config) []Issue {
 	if c.Policy.RuleSetPath == "" {
 		fatal("policy.rule_set_path", "is required")
 	}
-	switch c.Policy.ApprovalTimeoutAction {
-	case "deny":
-	case "allow":
-		warn("policy.approval_timeout_action", "allow on timeout lets an unattended agent continue past every approval request")
-	default:
-		fatal("policy.approval_timeout_action", "must be deny or allow, got %q", c.Policy.ApprovalTimeoutAction)
+	if c.Policy.ApprovalTimeoutAction != "deny" {
+		fatal("policy.approval_timeout_action", "must be deny, got %q: a request nobody answers is never approved",
+			c.Policy.ApprovalTimeoutAction)
 	}
 	if c.Policy.ApprovalTimeout <= 0 {
 		fatal("policy.approval_timeout", "must be positive")

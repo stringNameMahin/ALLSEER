@@ -381,8 +381,8 @@ type ApprovalResponse struct {
 	RespondedAt time.Time `json:"responded_at"`
 	Reason      string    `json:"reason,omitempty"`
 
-	// Remember applies this answer to similar future events in the session,
-	// trading precision for a tolerable number of prompts.
+	// Remember asks for the answer to cover similar future events. The daemon
+	// refuses it: an answer covers the one request it names.
 	Remember bool `json:"remember,omitempty"`
 
 	// TimedOut reports that no human answered and the default was applied.

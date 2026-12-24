@@ -118,12 +118,16 @@ func (d *Daemon) Call(ctx context.Context, peer ipc.Peer, method string, params 
 		if err := decode(params, &resp); err != nil {
 			return nil, err
 		}
-		sid, ok := d.approvals.sessionOf(resp.RequestID)
-		if !ok {
-			return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "no pending approval %q", resp.RequestID)
-		}
 		if err := d.ungoverned(peer, method); err != nil {
 			return nil, err
+		}
+		// An answer covers the one request it names.
+		if resp.Remember {
+			return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "answers are not remembered: answer each request on its own")
+		}
+		sid, ok := d.approvals.sessionOf(resp.RequestID)
+		if !ok {
+			return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "approval %q %v", resp.RequestID, errNotPending)
 		}
 		if err := d.authorize(peer, sid); err != nil {
 			return nil, err
@@ -131,7 +135,13 @@ func (d *Daemon) Call(ctx context.Context, peer ipc.Peer, method string, params 
 		resp.RespondedBy = d.host.UserName(peer.UID)
 		resp.RespondedAt = d.now()
 		resp.TimedOut = false
-		d.approvals.resolve(ctx, resp)
+		var answered error
+		if err := d.onLoop(ctx, func() { answered = d.approvals.resolve(context.WithoutCancel(ctx), resp) }); err != nil {
+			return nil, err
+		}
+		if answered != nil {
+			return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "%v", answered)
+		}
 		return struct{}{}, nil
 	case ipc.MethodReloadPolicy:
 		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "policy reload is not supported by this build; restart the daemon")

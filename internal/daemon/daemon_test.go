@@ -135,6 +135,7 @@ type fakeGroup struct {
 	// fail-closed paths are exercised.
 	killErr   error
 	freezeErr error
+	thawErr   error
 }
 
 // failKill makes every Kill on this group fail.
@@ -149,6 +150,13 @@ func (g *fakeGroup) failFreeze(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.freezeErr = err
+}
+
+// failThaw makes every Thaw on this group fail.
+func (g *fakeGroup) failThaw(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.thawErr = err
 }
 
 func (g *fakeGroup) CgroupID() uint64 { return g.id }
@@ -170,8 +178,11 @@ func (g *fakeGroup) Freeze(context.Context) error {
 }
 func (g *fakeGroup) Thaw(context.Context) error {
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.thawErr != nil {
+		return g.thawErr
+	}
 	g.frozen = false
-	g.mu.Unlock()
 	return nil
 }
 func (g *fakeGroup) Kill(context.Context) error {
@@ -283,6 +294,8 @@ type memSink struct {
 	recErr error
 	// decErr fails decision writes.
 	decErr error
+	// onRecord runs before a record is written, on the writer's goroutine.
+	onRecord func(decision.Record)
 }
 
 func (s *memSink) Emit(_ context.Context, d decision.Decision) error {
@@ -296,6 +309,12 @@ func (s *memSink) Emit(_ context.Context, d decision.Decision) error {
 	return nil
 }
 func (s *memSink) EmitRecord(_ context.Context, r decision.Record) error {
+	s.mu.Lock()
+	hook := s.onRecord
+	s.mu.Unlock()
+	if hook != nil {
+		hook(r)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.recErr != nil {
@@ -828,16 +847,20 @@ func TestDeniedSessionIsNotThawedByALaterApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Answered directly rather than over the socket. The denial's kill runs on
-	// the dispatch loop, and going through the socket lets it land first, which
-	// hides the reversal behind timing. Called back to back, the second answer
-	// is the one that used to resume the session.
-	if !r.d.approvals.resolve(ctx, decision.ApprovalResponse{
-		RequestID: pending[0].ID, Approved: false, RespondedBy: "operator"}) {
-		t.Fatal("the denial was not accepted")
+	// Answered in one step of the loop, so nothing can run between the two.
+	var denied, approved error
+	if err := r.d.onLoop(ctx, func() {
+		denied = r.d.approvals.resolve(ctx, decision.ApprovalResponse{
+			RequestID: pending[0].ID, Approved: false, RespondedBy: "operator"})
+		approved = r.d.approvals.resolve(ctx, decision.ApprovalResponse{
+			RequestID: pending[1].ID, Approved: true, RespondedBy: "operator"})
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if r.d.approvals.resolve(ctx, decision.ApprovalResponse{
-		RequestID: pending[1].ID, Approved: true, RespondedBy: "operator"}) {
+	if denied != nil {
+		t.Fatalf("the denial was not accepted: %v", denied)
+	}
+	if approved == nil {
 		t.Fatal("an approval was accepted for a session that had already been denied")
 	}
 

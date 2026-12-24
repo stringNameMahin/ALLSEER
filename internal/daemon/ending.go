@@ -238,6 +238,7 @@ func (d *Daemon) auditLost(sid string, err error) {
 	if sid == "" {
 		return
 	}
-	reason := "the audit log could not be written: " + err.Error()
-	d.later(func() { d.beginEnd(context.Background(), sid, session.StateFailed, reason) })
+	d.later(func() { d.beginEnd(context.Background(), sid, session.StateFailed, auditLostReason(err)) })
 }
+
+func auditLostReason(err error) string { return "the audit log could not be written: " + err.Error() }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -90,6 +91,41 @@ func TestConnectionsArePerUserBounded(t *testing.T) {
 		_, err := c.Status(context.Background())
 		return err == nil
 	})
+}
+
+// The daemon can refuse and close a connection before the request is sent. The
+// caller still gets the reason, not the broken pipe.
+func TestRefusalIsReadAfterABrokenSend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, answer := range []bool{true, false} {
+		conn, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer {
+			if err := writeJSON(server, response{Error: Errorf(ErrCodeBusy, "full")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = server.Close()
+		line, err := exchange(conn, newReader(conn), "status", nil)
+		_ = conn.Close()
+		if answer && (err != nil || !strings.Contains(string(line), "full")) {
+			t.Fatalf("answer = %q, %v, want the refusal", line, err)
+		}
+		if !answer && !errors.Is(err, syscall.EPIPE) {
+			t.Fatalf("no answer: err = %v, want the broken send", err)
+		}
+	}
 }
 
 // Root is never refused a slot, so the operator can always reach the daemon.

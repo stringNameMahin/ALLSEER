@@ -1,10 +1,13 @@
 package ipc
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"syscall"
 	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/session"
@@ -55,12 +58,9 @@ func (c *SocketClient) call(ctx context.Context, method string, params, out any)
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 
-	if err := send(conn, method, params); err != nil {
-		return err
-	}
-	line, err := readLine(newReader(conn))
+	line, err := exchange(conn, newReader(conn), method, params)
 	if err != nil {
-		return fmt.Errorf("ipc: %s: reading response: %w", method, err)
+		return err
 	}
 	var resp response
 	if err := json.Unmarshal(line, &resp); err != nil {
@@ -78,6 +78,24 @@ func (c *SocketClient) call(ctx context.Context, method string, params, out any)
 		}
 	}
 	return nil
+}
+
+// exchange sends a request and reads the first line of the answer.
+func exchange(conn net.Conn, r *bufio.Reader, method string, params any) ([]byte, error) {
+	sent := send(conn, method, params)
+	// A daemon that refuses a connection answers and closes without reading,
+	// which can break the send. Its answer is still there and says why.
+	if sent != nil && !errors.Is(sent, syscall.EPIPE) && !errors.Is(sent, syscall.ECONNRESET) {
+		return nil, sent
+	}
+	line, err := readLine(r)
+	switch {
+	case err == nil:
+		return line, nil
+	case sent != nil:
+		return nil, fmt.Errorf("ipc: %s: %w", method, sent)
+	}
+	return nil, fmt.Errorf("ipc: %s: reading response: %w", method, err)
 }
 
 func send(conn net.Conn, method string, params any) error {
@@ -98,15 +116,11 @@ func stream[T any](ctx context.Context, c *SocketClient, method string, params a
 	if err != nil {
 		return nil, err
 	}
-	if err := send(conn, method, params); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
 	r := newReader(conn)
-	line, err := readLine(r)
+	line, err := exchange(conn, r, method, params)
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("ipc: %s: %w", method, err)
+		return nil, err
 	}
 	var ack response
 	if err := json.Unmarshal(line, &ack); err != nil || !ack.OK {

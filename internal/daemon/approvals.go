@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,7 +16,11 @@ import (
 // approvals holds requests for decisions a frozen session is waiting on.
 //
 // A session stays frozen until every open request for it is answered. Any
-// denial, and any timeout under the deny posture, kills the session's tree.
+// denial, and any timeout, kills the session's tree.
+//
+// Requests are opened and answered on the dispatch goroutine. Freezing a
+// session and thawing it are decided from the same state, so an answer cannot
+// thaw a session that a newer request has just reported as frozen.
 type approvals struct {
 	d *Daemon
 
@@ -24,10 +29,6 @@ type approvals struct {
 	subs    map[int]chan decision.ApprovalRequest
 	nextSub int
 	seq     uint64
-	// terminating holds sessions whose approval was denied. The kill runs on
-	// the dispatch loop, so without this a later answer could resume a session
-	// that is already on its way down.
-	terminating map[string]bool
 }
 
 type pendingApproval struct {
@@ -37,18 +38,13 @@ type pendingApproval struct {
 
 func newApprovals(d *Daemon) *approvals {
 	return &approvals{d: d, pending: map[string]*pendingApproval{},
-		subs: map[int]chan decision.ApprovalRequest{}, terminating: map[string]bool{}}
+		subs: map[int]chan decision.ApprovalRequest{}}
 }
 
+// open asks for approval. Must run on the loop.
 func (a *approvals) open(dec decision.Decision) {
 	now := a.d.now()
 	a.mu.Lock()
-	if a.terminating[dec.SessionID] {
-		a.mu.Unlock()
-		a.d.log.Warn("not asking for approval: the session is already being terminated",
-			"session", dec.SessionID)
-		return
-	}
 	a.seq++
 	id := fmt.Sprintf("apr-%s-%d", dec.SessionID, a.seq)
 	req := decision.ApprovalRequest{
@@ -124,37 +120,35 @@ func (a *approvals) sessionOf(id string) (string, bool) {
 	return p.req.SessionID, true
 }
 
+// timeout denies a request nobody answered. There is no setting that approves
+// one: an agent left alone would then pass every request by waiting.
 func (a *approvals) timeout(id string) {
-	allow := a.d.cfg.Policy.ApprovalTimeoutAction == "allow"
-	a.resolve(context.Background(), decision.ApprovalResponse{
-		RequestID: id, Approved: allow, RespondedBy: "timeout", RespondedAt: a.d.now(), TimedOut: true,
+	a.d.later(func() {
+		err := a.resolve(context.Background(), decision.ApprovalResponse{
+			RequestID: id, RespondedBy: "timeout", RespondedAt: a.d.now(), TimedOut: true,
+		})
+		if err != nil && !errors.Is(err, errNotPending) {
+			a.d.log.Error("approval timeout", "request", id, "err", err)
+		}
 	})
 }
 
-// resolve answers a request. It returns false if the request is unknown.
-func (a *approvals) resolve(ctx context.Context, resp decision.ApprovalResponse) bool {
+// errNotPending means a request was answered, timed out, or lost its session
+// before this answer arrived.
+var errNotPending = errors.New("is no longer pending: it was already answered, timed out, or its session ended")
+
+// resolve answers a request. A nil error means the answer took effect. Must
+// run on the loop.
+func (a *approvals) resolve(ctx context.Context, resp decision.ApprovalResponse) error {
 	a.mu.Lock()
 	p, ok := a.pending[resp.RequestID]
 	if !ok {
 		a.mu.Unlock()
-		return false
+		return fmt.Errorf("approval %s %w", resp.RequestID, errNotPending)
 	}
 	p.timer.Stop()
 	delete(a.pending, resp.RequestID)
 	sid := p.req.SessionID
-	// A denial takes the whole session down, so the other requests waiting on
-	// it are moot. Dropping them here is what stops a later answer from
-	// resuming a session whose kill has not run yet.
-	if !resp.Approved {
-		a.terminating[sid] = true
-		for id, q := range a.pending {
-			if q.req.SessionID == sid {
-				q.timer.Stop()
-				delete(a.pending, id)
-			}
-		}
-	}
-	terminating := a.terminating[sid]
 	remaining := 0
 	for _, q := range a.pending {
 		if q.req.SessionID == sid {
@@ -170,8 +164,6 @@ func (a *approvals) resolve(ctx context.Context, resp decision.ApprovalResponse)
 	switch {
 	case !resp.Approved:
 		effect = decision.EffectTerminate
-	case terminating:
-		effect = decision.EffectNone
 	case remaining == 0:
 		effect = decision.EffectResume
 	}
@@ -186,28 +178,27 @@ func (a *approvals) resolve(ctx context.Context, resp decision.ApprovalResponse)
 		Approved: resp.Approved, RespondedBy: resp.RespondedBy, TimedOut: resp.TimedOut,
 		Reason: resp.Reason, Effect: effect,
 	}); err != nil {
-		a.d.auditLost(sid, err)
+		a.d.beginEnd(ctx, sid, session.StateFailed, auditLostReason(err))
+		return fmt.Errorf("the answer to %s could not be recorded, so its session was ended: %w", resp.RequestID, err)
 	}
 
-	if !resp.Approved {
+	switch effect {
+	case decision.EffectTerminate:
 		reason := fmt.Sprintf("approval %s denied by %s", resp.RequestID, resp.RespondedBy)
 		if resp.TimedOut {
 			reason = fmt.Sprintf("approval %s timed out", resp.RequestID)
 		}
-		a.d.later(func() { a.d.beginEnd(context.Background(), sid, session.StateTerminated, reason) })
-		return true
-	}
-	if terminating {
-		a.d.log.Warn("approval granted for a session that is already being terminated; not resuming",
-			"session", sid, "request", resp.RequestID)
-		return true
-	}
-	if remaining == 0 {
+		// Ending the session drops its other requests, so no later answer
+		// can resume it.
+		a.d.beginEnd(ctx, sid, session.StateTerminated, reason)
+	case decision.EffectResume:
 		if err := a.d.manager.Resume(ctx, sid); err != nil {
-			a.d.log.Error("resuming session after approval", "session", sid, "err", err)
+			// Nothing is left to answer, so it would stay frozen for good.
+			a.d.beginEnd(ctx, sid, session.StateFailed, "resuming after approval failed: "+err.Error())
+			return fmt.Errorf("the session could not be resumed and was ended: %w", err)
 		}
 	}
-	return true
+	return nil
 }
 
 func (a *approvals) cancelSession(sid string) {
@@ -219,7 +210,6 @@ func (a *approvals) cancelSession(sid string) {
 			delete(a.pending, id)
 		}
 	}
-	delete(a.terminating, sid)
 }
 
 func (a *approvals) subscribe() (int, <-chan decision.ApprovalRequest) {

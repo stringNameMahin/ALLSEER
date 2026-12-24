@@ -171,7 +171,8 @@ type PolicyConfig struct {
 	// ApprovalTimeout bounds how long to wait for a human answer.
 	ApprovalTimeout time.Duration `json:"approval_timeout" yaml:"approval_timeout"`
 
-	// ApprovalTimeoutAction is applied when no one answers in time.
+	// ApprovalTimeoutAction is applied when no one answers in time. Only
+	// "deny" is accepted; the key exists so a file can say so.
 	ApprovalTimeoutAction string `json:"approval_timeout_action" yaml:"approval_timeout_action"`
 }
 

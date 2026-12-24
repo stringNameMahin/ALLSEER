@@ -67,6 +67,29 @@ func TestValidateRefusesUnsafeValues(t *testing.T) {
 	}
 }
 
+// No setting lets an agent pass an approval by waiting for it to time out.
+func TestTimeoutCannotBeSetToApprove(t *testing.T) {
+	for _, v := range []string{"allow", "approve", ""} {
+		c := Defaults()
+		c.Policy.ApprovalTimeoutAction = v
+		got := Fatal(Validate(c))
+		if len(got) != 1 || got[0].Field != "policy.approval_timeout_action" {
+			t.Errorf("%q: fatal issues = %+v, want one about the timeout", v, got)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("policy:\n  approval_timeout_action: allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := (FileLoader{}).Load(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(Fatal(Validate(c))) != 1 {
+		t.Error("a file that approves on timeout passes validation")
+	}
+}
+
 func TestRestrictOnlyTightens(t *testing.T) {
 	cases := []struct{ cfg, req, want policy.Mode }{
 		{policy.ModeEnforce, policy.ModeMonitor, policy.ModeEnforce},
