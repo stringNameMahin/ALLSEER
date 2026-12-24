@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 		ProgProcExec, ProgProcExit,
 		ProgOpenatEnter, ProgOpenatExit,
 		ProgConnectEnter, ProgConnectExit,
-		ProgFileOpen, ProgSocketConnect, ProgPathLink,
+		ProgFileOpen, ProgSocketConnect, ProgPathLink, ProgPathRename,
 	}, ProgPrivPairs()...)
 
 	got := make(map[string]bool)
@@ -88,21 +89,21 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 	}
 }
 
-// Thirty-one programs: the twenty-six tracepoint programs, the fentry/fexit
+// Thirty-two programs: the twenty-six tracepoint programs, the fentry/fexit
 // pair on do_sys_openat2, and the fentry hooks on security_file_open,
-// security_socket_connect and security_path_link.
-func TestProbeTableIsThirtyOnePrograms(t *testing.T) {
-	if n := len(AllProbes()); n != 31 {
-		t.Errorf("AllProbes() = %d programs, want 31", n)
+// security_socket_connect, security_path_link and security_path_rename.
+func TestProbeTableIsThirtyTwoPrograms(t *testing.T) {
+	if n := len(AllProbes()); n != 32 {
+		t.Errorf("AllProbes() = %d programs, want 32", n)
 	}
 }
 
-// Eighteen degradation units, never thirty-one. Two sched singletons,
-// thirteen enter/exit pairs and three fentry singletons.
-func TestProbeFamiliesAreEighteenUnits(t *testing.T) {
+// Nineteen degradation units, never thirty-two. Two sched singletons,
+// thirteen enter/exit pairs and four fentry singletons.
+func TestProbeFamiliesAreNineteenUnits(t *testing.T) {
 	families := AllProbeFamilies()
-	if len(families) != 18 {
-		t.Fatalf("AllProbeFamilies() = %d units, want 18", len(families))
+	if len(families) != 19 {
+		t.Fatalf("AllProbeFamilies() = %d units, want 19", len(families))
 	}
 
 	singletons, pairs := 0, 0
@@ -116,8 +117,8 @@ func TestProbeFamiliesAreEighteenUnits(t *testing.T) {
 			t.Errorf("family %q has %d programs, want 1 or 2", f.Name, len(f.Programs))
 		}
 	}
-	if singletons != 5 {
-		t.Errorf("%d singleton families, want 5", singletons)
+	if singletons != 6 {
+		t.Errorf("%d singleton families, want 6", singletons)
 	}
 	if pairs != 13 {
 		t.Errorf("%d paired families, want 13", pairs)
@@ -379,13 +380,13 @@ func TestEveryOpenEntryPointIsWatchedWhenFullyAttached(t *testing.T) {
 	}
 }
 
-// Exactly three programs may be dropped at load time, and they are the fentry
+// Exactly four programs may be dropped at load time, and they are the fentry
 // hooks. Anything else in this list would mean a tracepoint program could
 // vanish without the floor check or a family noticing.
 func TestOptionalProgramsAreTheFentryHooksOnly(t *testing.T) {
 	opt := OptionalPrograms()
-	if len(opt) != 3 || opt[0] != ProgFileOpen || opt[1] != ProgSocketConnect || opt[2] != ProgPathLink {
-		t.Fatalf("OptionalPrograms() = %v, want only %s, %s and %s", opt, ProgFileOpen, ProgSocketConnect, ProgPathLink)
+	if want := []string{ProgFileOpen, ProgSocketConnect, ProgPathLink, ProgPathRename}; !slices.Equal(opt, want) {
+		t.Fatalf("OptionalPrograms() = %v, want only %v", opt, want)
 	}
 	for _, d := range AllProbes() {
 		if d.Optional && d.Type != probeTypeFentry {
@@ -609,8 +610,8 @@ func TestCoverageRoundTripsThroughJSON(t *testing.T) {
 		t.Errorf("Unobservable = %d kinds after round trip, want %d",
 			len(back.Unobservable), len(cov.Unobservable))
 	}
-	if len(back.Probes) != 31 {
-		t.Errorf("Probes = %d after round trip, want 31", len(back.Probes))
+	if len(back.Probes) != 32 {
+		t.Errorf("Probes = %d after round trip, want 32", len(back.Probes))
 	}
 
 	var missing []string
@@ -708,7 +709,7 @@ func TestBugReportFlagsAFloorBreach(t *testing.T) {
 func TestBugReportOnAHealthyLoadReportsNoFailures(t *testing.T) {
 	report := ComputeCoverage(allAttached()).BugReport()
 
-	if !strings.Contains(report, "All 18 probe families attached.") {
+	if !strings.Contains(report, "All 19 probe families attached.") {
 		t.Errorf("healthy report does not say so\n\n%s", report)
 	}
 	if strings.Contains(report, "Attach failures:") {
@@ -845,5 +846,26 @@ func TestTheLinkHookCoversHardLinksOnly(t *testing.T) {
 	without := ComputeCoverage(withDetached(allAttached(), ProgPathLink))
 	if contains(without.Observable, capability.KindFileLink) {
 		t.Error("fs.link is observable without the link hook")
+	}
+}
+
+// The rename hook makes fs.rename observable through every rename entry point,
+// and nothing else does.
+func TestTheRenameHookCoversRenames(t *testing.T) {
+	cov := ComputeCoverage(allAttached())
+	if !contains(cov.Observable, capability.KindFileRename) {
+		t.Fatal("fs.rename is not observable with the rename hook attached")
+	}
+	gap := gapFor(cov, capability.KindFileRename)
+	if gap == nil || len(gap.Missing) != 0 {
+		t.Fatalf("fs.rename gap = %+v, want every entry point watched, for successes only", gap)
+	}
+	for _, want := range []string{"rename", "renameat", "renameat2"} {
+		if !containsEntry(gap.SuccessOnly, want) {
+			t.Errorf("%s is not reported as watched for successes only: %+v", want, gap)
+		}
+	}
+	if without := ComputeCoverage(withDetached(allAttached(), ProgPathRename)); contains(without.Observable, capability.KindFileRename) {
+		t.Error("fs.rename is observable without the rename hook")
 	}
 }

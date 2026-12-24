@@ -249,12 +249,10 @@ type NetworkMatcher interface {
 // ViolationType. Order is envelope expiry, then resolution, then denials, then
 // grants, with anything unevaluable stopping at indeterminate — including an
 // unevaluable denial, which cannot be dismissed just because a grant matched.
-// TODO(validator): decide how a two-path operation is validated. A rename or
-// link names a source and a destination, Observation has one Target, and
-// selector matching evaluates only that, so a rename *into* a protected path is
-// matched on its source. internal/telemetry/resolve preserves the destination
-// in AttrNewPath; nothing matches against it. See devdocs/selector-matching.md
-// §4.1.
+// Done: a two-path operation is two events. A rename or link names a source
+// and a destination and Observation has one Target, so the collector reports
+// the destination as a creation of its own and both are validated here like any
+// other event. AttrNewPath is for the reader; nothing matches against it.
 // Done: an invalid pattern in a denial is a blocking envelope error, and the
 // same pattern in a grant is a non-blocking warning. An invalid grant pattern
 // grants nothing, which is fail-closed and visible as false positives; an

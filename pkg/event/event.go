@@ -197,6 +197,14 @@ type FilePayload struct {
 	// NewPath is the destination for rename and link operations.
 	NewPath string `json:"new_path,omitempty"`
 
+	// Exchanged means a rename swapped its two files, so the file at NewPath
+	// moved to Path as well.
+	Exchanged bool `json:"exchanged,omitempty"`
+
+	// MovedFrom is set on the event that reports the destination of a rename
+	// or a link: the name the file at Path came from.
+	MovedFrom string `json:"moved_from,omitempty"`
+
 	// BytesTransferred supports volume-based signals such as bulk exfiltration.
 	BytesTransferred int64 `json:"bytes_transferred,omitempty"`
 
@@ -284,6 +292,19 @@ func (p *FilePayload) ExercisedKinds() []capability.Kind {
 		out = append(out, capability.KindFileWrite)
 	}
 	return out
+}
+
+// OpenedReadable reports whether the recorded flags let this open read the
+// file: read-write, or read-only with O_CREAT, which the decoder labels as a
+// creation. Flags of zero say nothing: they are also what an event that was
+// never an open carries.
+func (p *FilePayload) OpenedReadable() bool {
+	if p == nil {
+		return false
+	}
+	flags := uint32(p.Flags)
+	acc := flags & openAccMode
+	return acc == openRdWr || (acc == openRdOnly && flags&openCreat != 0)
 }
 
 // NetworkPayload carries network event detail.

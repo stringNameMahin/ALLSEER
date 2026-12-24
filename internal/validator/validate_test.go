@@ -1336,6 +1336,30 @@ func TestUnevaluableDenialOnAnExercisedKindIsIndeterminate(t *testing.T) {
 	}
 }
 
+// Moving or linking a denied file puts it under a name the denial does not
+// cover, and moving takes it away from the first, so both are judged against
+// the denials on the file itself.
+func TestMovingADeniedFileIsJudgedAgainstItsDenials(t *testing.T) {
+	const key = "/home/dev/.ssh/id_rsa"
+	for _, tc := range []struct {
+		op, denied capability.Kind
+		want       bool
+	}{
+		{capability.KindFileRename, capability.KindFileRead, true},
+		{capability.KindFileRename, capability.KindFileWrite, true},
+		{capability.KindFileRename, capability.KindFileDelete, true},
+		{capability.KindFileLink, capability.KindFileRead, true},
+		{capability.KindFileLink, capability.KindFileDelete, false},
+	} {
+		env := envelope([]capability.Grant{pathGrantOf(tc.op, "/**")},
+			[]capability.Grant{pathGrantOf(tc.denied, "/home/dev/.ssh/**")})
+		res := validate(t, env, fileOpenEvent(tc.op, key, 0), fakeState{})
+		if got := res.Verdict == decision.VerdictExplicitlyDenied; got != tc.want {
+			t.Errorf("%s of a file whose %s is denied = %s", tc.op, tc.denied, res.Verdict)
+		}
+	}
+}
+
 // Network events carry no open flags and must be unaffected.
 func TestNetworkEventsHaveNoExercisedKinds(t *testing.T) {
 	env := envelope([]capability.Grant{{

@@ -265,7 +265,7 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 
 	case abi.EvtFileOpen:
 		p := rec.File()
-		f, err := filePayload(&p, false)
+		f, err := filePayload(&p)
 		if err != nil {
 			return err
 		}
@@ -274,7 +274,7 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 
 	case abi.EvtFileWrite:
 		p := rec.File()
-		f, err := filePayload(&p, false)
+		f, err := filePayload(&p)
 		if err != nil {
 			return err
 		}
@@ -283,7 +283,7 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 
 	case abi.EvtFileUnlink:
 		p := rec.File()
-		f, err := filePayload(&p, false)
+		f, err := filePayload(&p)
 		if err != nil {
 			return err
 		}
@@ -291,16 +291,9 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 		e.File = f
 
 	case abi.EvtFileRename:
-		p := rec.File()
-		// The only type for which the header defines new_path: "rename/link
-		// destination". Reading it elsewhere would report a destination for an
-		// operation that has none.
-		f, err := filePayload(&p, true)
-		if err != nil {
-			return err
-		}
+		p := rec.Link()
 		e.Capability = capability.KindFileRename
-		e.File = f
+		e.File = linkPayload(&p)
 
 	case abi.EvtFileLink:
 		p := rec.Link()
@@ -309,7 +302,7 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 
 	case abi.EvtFileChmod:
 		p := rec.File()
-		f, err := filePayload(&p, false)
+		f, err := filePayload(&p)
 		if err != nil {
 			return err
 		}
@@ -746,7 +739,7 @@ func kindForOpenFlags(flags uint32) capability.Kind {
 // that a pre-resolution path can never reach selector matching. An event
 // leaving this function therefore has an unevaluable target until enrichment
 // runs, which is the fail-closed direction.
-func filePayload(p *abi.FilePayload, withNewPath bool) (*event.FilePayload, error) {
+func filePayload(p *abi.FilePayload) (*event.FilePayload, error) {
 	path, terminated := abi.CString(p.Path[:])
 	if !terminated {
 		return nil, fmt.Errorf("%w: file.path", ErrTruncatedString)
@@ -771,26 +764,21 @@ func filePayload(p *abi.FilePayload, withNewPath bool) (*event.FilePayload, erro
 		return nil, err
 	}
 
-	if withNewPath {
-		newPath, terminated := abi.CString(p.NewPath[:])
-		if !terminated {
-			return nil, fmt.Errorf("%w: file.new_path", ErrTruncatedString)
-		}
-		out.NewPath = newPath
-	}
 	return out, nil
 }
 
-// linkPayload reads struct allseer_link_payload.
+// linkPayload reads struct allseer_link_payload, which a hard link and a
+// rename both carry.
 //
 // Both names are the kernel's, walked from dentries, so the source is used as
-// it stands (KernelPath) and is the observation's target, with the name
-// created carried as NewPath, the convention rename already follows. A walk
-// that did not reach the root, or a source whose name was already unlinked,
-// yields no path: Truncated, so the operation is unevaluable rather than
-// matched against a partial name.
+// it stands (KernelPath) and is the observation's target, with the name it is
+// given carried as NewPath. A walk that did not reach the root, or a source
+// whose name was already unlinked, yields no path: Truncated, so the operation
+// is unevaluable rather than matched against a partial name. An unreadable
+// destination leaves NewPath empty, which the collector reports the same way.
 func linkPayload(p *abi.LinkPayload) *event.FilePayload {
-	out := &event.FilePayload{Inode: p.Inode, Device: p.Device, KernelPath: true}
+	out := &event.FilePayload{Inode: p.Inode, Device: p.Device, KernelPath: true,
+		Exchanged: abi.PathFlag(p.SrcFlags)&abi.AllseerPathExchanged != 0}
 	if src, ok := walkedPath(p.Src[:], p.SrcFlags); ok {
 		out.Path = src
 	} else {

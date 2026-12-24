@@ -220,10 +220,12 @@ func (b *builder) base() {
 		b.homePaths(".cache/**")...)
 	b.add(capability.KindFileWrite, paths(writes...), "Changes stay in the workspace, temporary directories and caches.")
 	b.add(capability.KindFileCreate, paths(writes...), "New files stay in the workspace, temporary directories and caches.")
-	// A link is matched on the file it points at, so this grants linking files
-	// that already live where the task may write. Linking anything else, a
-	// credential above all, is a departure.
+	// A link or rename is matched on the file it takes, so this grants linking
+	// and moving files that already live where the task may write. Taking
+	// anything else, a credential above all, is a departure. The name it fills
+	// is a creation of its own, matched on the grant above.
 	b.add(capability.KindFileLink, paths(writes...), "Hard links to files in the workspace, temporary directories and caches.")
+	b.add(capability.KindFileRename, paths(writes...), "Moving files that are in the workspace, temporary directories and caches.")
 
 	execs := append([]string{ws}, systemExecs...)
 	execs = append(execs, b.homePaths("go/bin/**", ".local/bin/**", ".cargo/bin/**")...)
@@ -241,6 +243,8 @@ func (b *builder) task(an *intent.Analysis) {
 			b.add(capability.KindFileRead, paths(caches...), "Language toolchains read their module and package caches.")
 			b.add(capability.KindFileWrite, paths(caches...), "Language toolchains populate their module and package caches.")
 			b.add(capability.KindFileCreate, paths(caches...), "Language toolchains populate their module and package caches.")
+			b.add(capability.KindFileLink, paths(caches...), "Package managers link files out of their caches.")
+			b.add(capability.KindFileRename, paths(caches...), "Language toolchains move finished files into place in their caches.")
 		}
 		if tools := b.homePaths("go/pkg/mod/golang.org/toolchain@*/**", ".rustup/toolchains/**"); len(tools) > 0 {
 			sel := capability.Selector{Executables: tools}

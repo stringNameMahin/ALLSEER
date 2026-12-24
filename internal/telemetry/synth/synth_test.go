@@ -182,8 +182,8 @@ func TestRecordIsTheSizeTheABIDeclares(t *testing.T) {
 	if len(raw) != abi.RecordSize {
 		t.Errorf("record is %d bytes, want abi.RecordSize (%d)", len(raw), abi.RecordSize)
 	}
-	if len(raw) != 2680 {
-		t.Errorf("record is %d bytes, want 2680; sizeof(struct allseer_event) is part of the "+
+	if len(raw) != 2152 {
+		t.Errorf("record is %d bytes, want 2152; sizeof(struct allseer_event) is part of the "+
 			"kernel/user contract and changes only with ALLSEER_ABI_VERSION", len(raw))
 	}
 	if EventSize != abi.RecordSize {
@@ -712,7 +712,7 @@ func TestSpecRefusals(t *testing.T) {
 			Type: abi.EvtProcExit,
 			File: &File{Path: "a"},
 		}, ErrPayloadMismatch},
-		{"new_path on something that is not a rename", Spec{
+		{"a destination on something that has none", Spec{
 			Type: abi.EvtFileChmod,
 			File: &File{Path: "a", NewPath: "b"},
 		}, ErrPayloadMismatch},

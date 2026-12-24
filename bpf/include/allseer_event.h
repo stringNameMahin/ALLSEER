@@ -33,7 +33,7 @@
  * size. It does not catch a layout that stayed the same size and changed
  * meaning: a field retyped, two fields swapped, a bound moved from one array to
  * another. Those records decode without complaint into confident nonsense. */
-#define ALLSEER_ABI_VERSION  7
+#define ALLSEER_ABI_VERSION  8
 
 /* Bounded because the verifier rejects unbounded copies. A longer path is
  * truncated, and the user-space enricher must treat truncation as an
@@ -205,6 +205,8 @@ enum allseer_priv_field {
  *                    syscall exit instead. Another thread may have changed the
  *                    buffer after the kernel read it, so for a successful open
  *                    user space trusts it only when the opened inode confirms it
+ *   PATH_EXCHANGED   a rename that swapped its two files (RENAME_EXCHANGE), so
+ *                    the file at the destination moved to the source's name too
  *
  * `dir` is only filled for a relative path. Its components are stored from the
  * directory itself up to the root, each followed by '/': /home/u/proj is
@@ -223,6 +225,7 @@ enum allseer_path_flag {
     ALLSEER_DIR_DELETED      = 256,
     ALLSEER_PATH_LATE        = 512,
     ALLSEER_PATH_KERNEL      = 1024,
+    ALLSEER_PATH_EXCHANGED   = 2048,
 };
 
 /* What a record says about itself, OR'd into `flags` of the event header.
@@ -267,21 +270,22 @@ struct allseer_file_payload {
     __s32 dirfd;                       /* as passed; -100 is AT_FDCWD */
     __u32 path_flags;                  /* enum allseer_path_flag */
     char  path[ALLSEER_PATH_MAX];
-    char  new_path[ALLSEER_PATH_MAX];  /* rename/link destination */
     char  dir[ALLSEER_DIR_MAX];        /* base of a relative path, reversed */
 };
 
-/* A hard link: an existing file given a second name. Both names are the
- * kernel's own, walked from dentries at security_path_link, reversed the way
- * `dir` above is ("c/b/a/" for /a/b/c), each with its own ALLSEER_DIR_* flags.
- * inode and device are the source file's: what the new name will refer to. */
+/* An operation that names two files: a hard link gives an existing file a
+ * second name, a rename moves it to one. Both names are the kernel's own,
+ * walked from dentries, reversed the way `dir` above is ("c/b/a/" for /a/b/c),
+ * each with its own ALLSEER_DIR_* flags. inode and device are the source
+ * file's: what the new name will refer to. src_flags also carries
+ * ALLSEER_PATH_EXCHANGED. */
 struct allseer_link_payload {
     __u64 inode;
     __u64 device;
     __u32 src_flags;                   /* enum allseer_path_flag, DIR_* bits */
     __u32 dst_flags;
-    char  src[ALLSEER_DIR_MAX];        /* the file linked to */
-    char  dst[ALLSEER_DIR_MAX];        /* the name created */
+    char  src[ALLSEER_PATH_MAX];       /* the file linked or moved */
+    char  dst[ALLSEER_PATH_MAX];       /* the name it is given */
 };
 
 struct allseer_net_payload {

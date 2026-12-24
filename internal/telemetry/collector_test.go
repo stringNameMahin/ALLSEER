@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -385,5 +386,90 @@ func TestCollectorChargesUnreadableRecordsToSessions(t *testing.T) {
 	f.push(t, open(10, 1, 1, "/a"))
 	if e := next(t, c); e.Dropped != 1 {
 		t.Fatalf("Dropped = %d after an unreadable record, want 1", e.Dropped)
+	}
+}
+
+func moved(typ abi.EventType, src, dst string, flags uint32) synth.Spec {
+	return synth.Spec{Type: typ, Flags: uint32(abi.AllseerEvtFOutcomeUnknown),
+		Proc: &synth.Proc{PID: 10, TID: 10, CgroupID: 1, StartTime: 1, Comm: "mv"},
+		File: &synth.File{Path: src, NewPath: dst, Inode: 77, PathFlags: flags}}
+}
+
+// An operation on two names is judged on both: the file it takes, and the name
+// it fills as the creation it is.
+func TestCollectorReportsBothEndsOfARenameOrLink(t *testing.T) {
+	type ev struct {
+		kind         capability.Kind
+		target, from string
+	}
+	for _, tc := range []struct {
+		name string
+		spec synth.Spec
+		want []ev
+	}{
+		{"rename", moved(abi.EvtFileRename, "/ws/job", "/etc/cron.d/job", 0), []ev{
+			{capability.KindFileRename, "/ws/job", ""},
+			{capability.KindFileCreate, "/etc/cron.d/job", "/ws/job"}}},
+		{"link", moved(abi.EvtFileLink, "/ws/a", "/ws/b", 0), []ev{
+			{capability.KindFileLink, "/ws/a", ""},
+			{capability.KindFileCreate, "/ws/b", "/ws/a"}}},
+		// Swapping a decoy with a key puts the key where the decoy was.
+		{"exchange", moved(abi.EvtFileRename, "/ws/x", "/h/.ssh/id", uint32(abi.AllseerPathExchanged)), []ev{
+			{capability.KindFileRename, "/ws/x", ""},
+			{capability.KindFileCreate, "/h/.ssh/id", "/ws/x"},
+			{capability.KindFileRename, "/h/.ssh/id", ""},
+			{capability.KindFileCreate, "/ws/x", "/h/.ssh/id"}}},
+		// A name the kernel walk could not finish is unevaluable, not absent.
+		{"unreadable destination", moved(abi.EvtFileRename, "/ws/x", "", 0), []ev{
+			{capability.KindFileRename, "/ws/x", ""},
+			{capability.KindFileCreate, "", "/ws/x"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeLoader()
+			c, err := telemetry.NewLiveCollector(telemetry.Config{EventChannelSize: 16},
+				telemetry.CollectorOptions{Loader: f, Enrichers: []telemetry.Enricher{&telemetry.PathEnricher{}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			_ = c.AttachCgroup(context.Background(), "s", 1, 0)
+			f.push(t, tc.spec)
+			f.push(t, open(10, 1, 1, "/end"))
+			for i, w := range tc.want {
+				e := next(t, c)
+				got := ev{e.Capability, e.Observation.Target, e.File.MovedFrom}
+				if got != w {
+					t.Fatalf("event %d = %+v, want %+v", i+1, got, w)
+				}
+				if e.Observation.Kind != w.kind || e.File.Truncated != (w.target == "") {
+					t.Errorf("event %d: observed as %s, truncated %v", i+1, e.Observation.Kind, e.File.Truncated)
+				}
+				if e.Sequence != uint64(i+1) || e.ID != fmt.Sprintf("s/%d", i+1) || e.SessionID != "s" || e.Process.PID != 10 {
+					t.Errorf("event %d is numbered %s seq %d for %s", i+1, e.ID, e.Sequence, e.SessionID)
+				}
+			}
+			if e := next(t, c); e.File.Path != "/end" || int(e.Sequence) != len(tc.want)+1 {
+				t.Fatalf("after %d events came %s seq %d", len(tc.want), e.File.Path, e.Sequence)
+			}
+		})
+	}
+}
+
+// The second event is counted as lost like any other when nothing takes it.
+func TestCollectorCountsALostDestination(t *testing.T) {
+	f := newFakeLoader()
+	c := startCollector(t, f, 1)
+	ctx := context.Background()
+	_ = c.AttachCgroup(ctx, "s", 1, 0)
+	f.push(t, moved(abi.EvtFileRename, "/ws/a", "/ws/b", 0))
+	deadline := time.Now().Add(2 * time.Second)
+	for c.CollectorStats().Overflow == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := c.TakeLoss(ctx, "s"); n != 1 {
+		t.Fatalf("loss = %d after the destination found no room, want 1", n)
 	}
 }

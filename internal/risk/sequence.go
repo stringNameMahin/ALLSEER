@@ -9,6 +9,7 @@ import (
 	"github.com/stringNameMahin/ALLSEER/internal/validator"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
+	"github.com/stringNameMahin/ALLSEER/pkg/event"
 )
 
 // This file is the first factor that reads more than the event under judgment.
@@ -440,7 +441,7 @@ func (s CredentialEgressScorer) evaluate(sc *scoreCtx) (decision.Factor, bool, e
 			// an older event in the window may still qualify.
 			continue
 		}
-		if obs.Kind != capability.KindFileRead || obs.Target == "" {
+		if obs.Target == "" || !gaveReadAccess(prev) {
 			continue
 		}
 		// A process reading its own /proc entry learns nothing it does not
@@ -458,6 +459,19 @@ func (s CredentialEgressScorer) evaluate(sc *scoreCtx) (decision.Factor, bool, e
 	}
 
 	return decision.Factor{}, false, nil
+}
+
+// gaveReadAccess reports whether an event let the session read its target: an
+// open that could read, whatever it was labelled, or a link or rename, which
+// puts the file under a name the session chose.
+func gaveReadAccess(e *event.Event) bool {
+	switch e.Capability {
+	case capability.KindFileRead, capability.KindFileLink, capability.KindFileRename:
+		return true
+	case capability.KindFileWrite, capability.KindFileCreate:
+		return e.File.OpenedReadable()
+	}
+	return false
 }
 
 // factor renders the finding.

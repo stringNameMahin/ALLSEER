@@ -517,11 +517,8 @@ func (c *LiveCollector) handle(ctx context.Context, rec []byte) {
 		c.unattributed.Add(1)
 		return
 	}
-	s.seq++
-	ev.SessionID = s.id
-	ev.Sequence = s.seq
+	s.number(ev)
 	c.mu.Unlock()
-	ev.ID = fmt.Sprintf("%s/%d", s.id, ev.Sequence)
 
 	p := &ev.Process
 	depth := c.tracker.Observe(s.id, p.PID, p.StartTime, p.PPID)
@@ -548,6 +545,29 @@ func (c *LiveCollector) handle(ctx context.Context, rec []byte) {
 	}
 
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.send(s, ev)
+	for _, more := range otherEnds(ev) {
+		s.number(more)
+		if obs, err := resolve.Observe(more); err == nil {
+			more.Observation = obs
+		}
+		c.send(s, more)
+	}
+}
+
+// number gives an event its place in the session's stream. The caller holds
+// the collector's lock.
+func (s *collSession) number(ev *event.Event) {
+	s.seq++
+	ev.SessionID = s.id
+	ev.Sequence = s.seq
+	ev.ID = fmt.Sprintf("%s/%d", s.id, s.seq)
+}
+
+// send hands an event to the daemon with the losses it has to report, or
+// counts it as one. The caller holds the collector's lock.
+func (c *LiveCollector) send(s *collSession, ev *event.Event) {
 	ev.Dropped = s.pending
 	select {
 	case c.out <- *ev:
@@ -556,5 +576,40 @@ func (c *LiveCollector) handle(ctx context.Context, rec []byte) {
 		s.pending++
 		c.overflow.Add(1)
 	}
-	c.mu.Unlock()
+}
+
+// openWriteCreate is O_WRONLY|O_CREAT, the same on every Linux port. It is
+// what giving a file a new name amounts to at that name.
+const openWriteCreate = 0x1 | 0x40
+
+// otherEnds returns the events that report the rest of an operation on two
+// names. An event has one target, and everything downstream - grants, denials,
+// sensitivity, policy - judges that target. A rename or a link acts on two: ev
+// is judged on the file it takes, and what is returned here on the name it
+// fills, as the creation it is. An exchange fills both names, so it is
+// reported from each side.
+func otherEnds(ev *event.Event) []*event.Event {
+	if ev.File == nil || (ev.Capability != capability.KindFileRename && ev.Capability != capability.KindFileLink) {
+		return nil
+	}
+	created := func(at, from string) *event.Event {
+		e := *ev
+		e.Capability = capability.KindFileCreate
+		e.Observation = capability.Observation{}
+		// Without a name nothing can judge it, and that is what it says.
+		e.File = &event.FilePayload{Path: at, ResolvedPath: at, KernelPath: true, Truncated: at == "",
+			Flags: openWriteCreate, Inode: ev.File.Inode, Device: ev.File.Device, MovedFrom: from}
+		return &e
+	}
+	src, dst := ev.File.ResolvedPath, ev.File.NewPath
+	out := []*event.Event{created(dst, src)}
+	if ev.File.Exchanged {
+		back := *ev
+		back.Observation = capability.Observation{}
+		// The record identifies only the file at the source.
+		back.File = &event.FilePayload{Path: dst, ResolvedPath: dst, NewPath: src, KernelPath: true,
+			Truncated: dst == "", Exchanged: true}
+		out = append(out, &back, created(src, dst))
+	}
+	return out
 }

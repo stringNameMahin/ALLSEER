@@ -166,9 +166,9 @@ type File struct {
 	// it.
 	Path string
 
-	// NewPath is the rename or link destination. The header defines it for
-	// ALLSEER_EVT_FILE_RENAME alone, and so does the decoder, so setting it on
-	// any other type is refused rather than silently discarded.
+	// NewPath is the rename or link destination. Only those two types carry
+	// one, so setting it on any other is refused rather than silently
+	// discarded.
 	NewPath string
 
 	// ResolvedPath is the absolute, symlink-resolved path enrichment would have
@@ -300,7 +300,7 @@ func record(s Spec, proc *Proc, timestamp uint64) ([]byte, error) {
 	}
 
 	switch {
-	case s.File != nil && s.Type == abi.EvtFileLink:
+	case s.File != nil && (s.Type == abi.EvtFileLink || s.Type == abi.EvtFileRename):
 		if err := putLink(raw, s.File); err != nil {
 			return nil, err
 		}
@@ -341,17 +341,17 @@ func (s Spec) check() error {
 	}
 
 	switch s.Type {
-	case abi.EvtFileOpen, abi.EvtFileWrite, abi.EvtFileUnlink, abi.EvtFileRename, abi.EvtFileChmod:
+	case abi.EvtFileOpen, abi.EvtFileWrite, abi.EvtFileUnlink, abi.EvtFileChmod:
 		if s.File == nil {
 			return fmt.Errorf("%w: %s carries struct allseer_file_payload and the spec has none",
 				ErrPayloadMismatch, s.Type)
 		}
-		if s.File.NewPath != "" && s.Type != abi.EvtFileRename {
-			return fmt.Errorf("%w: the header defines new_path as the rename/link destination, so %s "+
+		if s.File.NewPath != "" {
+			return fmt.Errorf("%w: only a rename or a link has a destination, so %s "+
 				"would not carry it", ErrPayloadMismatch, s.Type)
 		}
 
-	case abi.EvtFileLink:
+	case abi.EvtFileLink, abi.EvtFileRename:
 		if s.File == nil || !strings.HasPrefix(s.File.Path, "/") {
 			return fmt.Errorf("%w: %s carries the source as the kernel walked it, so the spec needs an "+
 				"absolute File.Path", ErrPayloadMismatch, s.Type)
@@ -440,10 +440,7 @@ func putFile(raw []byte, f *File) error {
 	if err := putString(raw, base+abi.OffsetFilePayloadPath, abi.PathMax, f.Path, "file.path"); err != nil {
 		return err
 	}
-	if err := putString(raw, base+abi.OffsetFilePayloadDir, abi.DirMax, reversed, "file.dir"); err != nil {
-		return err
-	}
-	return putString(raw, base+abi.OffsetFilePayloadNewPath, abi.PathMax, f.NewPath, "file.new_path")
+	return putString(raw, base+abi.OffsetFilePayloadDir, abi.DirMax, reversed, "file.dir")
 }
 
 // putLink writes struct allseer_link_payload: Path is the source and NewPath
@@ -452,14 +449,14 @@ func putLink(raw []byte, f *File) error {
 	base := abi.OffsetEventPayload
 	put64(raw, base+abi.OffsetLinkPayloadInode, f.Inode)
 	put64(raw, base+abi.OffsetLinkPayloadDevice, f.Device)
-	put32(raw, base+abi.OffsetLinkPayloadSrcFlags, uint32(abi.AllseerDirComplete))
+	put32(raw, base+abi.OffsetLinkPayloadSrcFlags, uint32(abi.AllseerDirComplete)|f.PathFlags)
 	if f.NewPath != "" {
 		put32(raw, base+abi.OffsetLinkPayloadDstFlags, uint32(abi.AllseerDirComplete))
 	}
-	if err := putString(raw, base+abi.OffsetLinkPayloadSrc, abi.DirMax, reverseDir(f.Path), "link.src"); err != nil {
+	if err := putString(raw, base+abi.OffsetLinkPayloadSrc, abi.PathMax, reverseDir(f.Path), "link.src"); err != nil {
 		return err
 	}
-	return putString(raw, base+abi.OffsetLinkPayloadDst, abi.DirMax, reverseDir(f.NewPath), "link.dst")
+	return putString(raw, base+abi.OffsetLinkPayloadDst, abi.PathMax, reverseDir(f.NewPath), "link.dst")
 }
 
 const atFDCWD = -100

@@ -65,7 +65,6 @@ func FuzzDecode(f *testing.F) {
 		putI32(raw, abi.OffsetEventRet, -2)
 		put32(raw, offFileFlags, 0x241)
 		putStr(raw, offFilePath, "/home/dev/project/src/index.js")
-		putStr(raw, offFileNewPath, "/etc/cron.d/job")
 		put32(raw, offExecArgc, 3)
 		putStr(raw, offExecFilename, "/usr/bin/git")
 		putStr(raw, offArgv(0), "git")

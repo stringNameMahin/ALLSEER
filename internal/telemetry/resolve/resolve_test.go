@@ -63,8 +63,8 @@ func TestObserveFileNeverFallsBackToRawPath(t *testing.T) {
 //
 // The source is the Target and the destination rides in AttrNewPath, which is
 // the convention the committed replay fixtures already use. The rule being
-// pinned here is that no information is dropped, not that both paths are
-// matched — see TestRenameDestinationIsNotInTheTarget.
+// pinned here is that no information is dropped; the destination is judged as
+// the target of its own event, which the collector derives.
 func TestObserveRename(t *testing.T) {
 	for _, kind := range []capability.Kind{capability.KindFileRename, capability.KindFileLink} {
 		e := &event.Event{
@@ -86,38 +86,6 @@ func TestObserveRename(t *testing.T) {
 		if got := obs.Attributes[capability.AttrNewPath]; got != "/ws/.git/index" {
 			t.Errorf("%s: %s = %q, want the destination path", kind, capability.AttrNewPath, got)
 		}
-	}
-}
-
-// TestRenameDestinationIsNotInTheTarget documents a known limitation rather
-// than a desired property.
-//
-// An Observation has one Target and selector matching evaluates only that, so
-// the destination of a rename is not compared against path selectors: renaming
-// a payload onto /etc/cron.d/job is matched as an operation on the payload.
-// The destination is preserved in attributes so risk scoring and the audit log
-// still see it.
-//
-// When the model grows a way to validate both paths, this test should fail and
-// be replaced. That is the point of writing it down.
-func TestRenameDestinationIsNotInTheTarget(t *testing.T) {
-	e := &event.Event{
-		Capability: capability.KindFileRename,
-		File: &event.FilePayload{
-			ResolvedPath: "/ws/payload",
-			NewPath:      "/etc/cron.d/job",
-		},
-	}
-
-	obs, err := Observe(e)
-	if err != nil {
-		t.Fatalf("Observe: %v", err)
-	}
-	if obs.Target == "/etc/cron.d/job" {
-		t.Fatal("the destination became the target; the two-path limitation has changed and the docs must follow")
-	}
-	if obs.Attributes[capability.AttrNewPath] != "/etc/cron.d/job" {
-		t.Error("the destination was dropped entirely, which loses it for risk scoring too")
 	}
 }
 

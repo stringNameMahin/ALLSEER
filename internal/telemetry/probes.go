@@ -101,6 +101,10 @@ const (
 	// ALLSEER_EVT_FILE_LINK: a hard link, named by the file it points at and
 	// the name it creates.
 	ProgPathLink = "path_link"
+
+	// ProgPathRename is the fentry/security_path_rename program, emitting
+	// ALLSEER_EVT_FILE_RENAME: the file moved, and the name it moved to.
+	ProgPathRename = "path_rename"
 )
 
 // The privilege programs, one enter/exit pair per credential syscall, all
@@ -218,6 +222,9 @@ const (
 
 	// FamilyPathLink is the one-program family over security_path_link.
 	FamilyPathLink = "path_link"
+
+	// FamilyPathRename is the one-program family over security_path_rename.
+	FamilyPathRename = "path_rename"
 )
 
 // PrivFamilyFor names the family carrying one credential syscall.
@@ -282,7 +289,7 @@ type ProbeDescriptor struct {
 	//
 	// Only the fentry hooks are: each needs kernel BTF to carry the function
 	// it attaches to, and a kernel that does not expose it (security_path_link
-	// needs CONFIG_SECURITY_PATH) cannot load it at all. The loader leaves out
+	// and security_path_rename need CONFIG_SECURITY_PATH) cannot load it at all. The loader leaves out
 	// any refused family but the floor, so this names what is expected to be
 	// missing, not what may be; coverage is what says the entry points went
 	// with it.
@@ -402,6 +409,18 @@ func AllProbes() []ProbeDescriptor {
 			SuccessOnly: true,
 			Syscalls:    []string{"link", "linkat", "io_uring"},
 		},
+		{
+			Name:        ProgPathRename,
+			Family:      FamilyPathRename,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_path_rename",
+			Emits:       abi.EvtFileRename,
+			Optional:    true,
+			// A rename refused while its names are looked up, or across
+			// mounts, never reaches the hook.
+			SuccessOnly: true,
+			Syscalls:    []string{"rename", "renameat", "renameat2", "io_uring"},
+		},
 	}
 
 	// The twenty-two privilege programs are generated from the syscall list for
@@ -457,7 +476,7 @@ type ProbeFamily struct {
 	SuccessOnly bool
 }
 
-// AllProbeFamilies returns the eighteen degradation units, in declaration order.
+// AllProbeFamilies returns the nineteen degradation units, in declaration order.
 func AllProbeFamilies() []ProbeFamily {
 	var order []string
 	members := make(map[string][]ProbeDescriptor)

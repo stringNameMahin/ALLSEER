@@ -214,10 +214,9 @@ const (
 	// AttrNewPath is the destination of a rename or link, whose source is the
 	// Target.
 	//
-	// It is carried but not matched: an Observation has one Target, and
-	// selector matching evaluates only that. A rename *into* a protected path
-	// is therefore not caught by a path selector on the destination. See
-	// devdocs/selector-matching.md.
+	// It is carried but not matched: an Observation has one Target. The
+	// destination is judged as the target of a second event, a creation, which
+	// the collector derives from the same record.
 	AttrNewPath = "new_path"
 )
 

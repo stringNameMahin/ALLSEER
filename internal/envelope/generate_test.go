@@ -18,6 +18,7 @@ import (
 // observable is what the shipped BPF object can see on a healthy host.
 var observable = capability.NewCatalog(
 	capability.KindFileRead, capability.KindFileWrite, capability.KindFileCreate,
+	capability.KindFileLink, capability.KindFileRename,
 	capability.KindProcessExec, capability.KindProcessExit, capability.KindNetConnect,
 )
 
@@ -261,5 +262,26 @@ func TestGoToolchainIsPartOfABuild(t *testing.T) {
 	// Other configuration under ~/.config stays outside a build.
 	if got := verdict(t, env, capability.KindFileRead, "/home/dev/.config/gh/hosts.yml"); got == decision.VerdictWithinEnvelope {
 		t.Errorf("gh credentials readable by a build: %s", got)
+	}
+}
+
+// Every toolchain finishes a file by renaming it into place. That is granted
+// where the task may write and nowhere else, whichever end leaves it.
+func TestRenamesAreGrantedWhereTheTaskMayWrite(t *testing.T) {
+	env := generate(t, "run the go tests", "go").Envelope
+	for target, want := range map[string]bool{
+		"/home/dev/proj/main.go.tmp":         true,
+		"/tmp/go-build1/a.out":               true,
+		"/home/dev/.cache/go-build/aa/x-tmp": true,
+		"/home/dev/go/pkg/mod/cache/x.tmp":   true,
+		"/home/dev/.local/bin/x":             false,
+		"/home/dev/.ssh/id_rsa":              false,
+		"/etc/cron.d/job":                    false,
+	} {
+		for _, kind := range []capability.Kind{capability.KindFileRename, capability.KindFileLink} {
+			if got := verdict(t, env, kind, target) == decision.VerdictWithinEnvelope; got != want {
+				t.Errorf("%s of %s: within the envelope %v, want %v", kind, target, got, want)
+			}
+		}
 	}
 }

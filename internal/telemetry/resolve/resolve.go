@@ -99,23 +99,10 @@ func observeFile(e *event.Event, obs capability.Observation) (capability.Observa
 
 	if e.File.NewPath != "" {
 		// A rename or a link names two paths, and an Observation has one
-		// Target. The source is the target and the destination is carried
-		// beside it, which is the convention the committed replay fixtures
-		// already use.
-		//
-		// The consequence is a real gap, not a stylistic one: selector matching
-		// evaluates Target alone, so a rename *into* a protected location is
-		// not caught by a path selector on the destination. Renaming
-		// ./payload onto /etc/cron.d/job is matched as an operation on
-		// ./payload. Recording the destination here at least means the
-		// information reaches risk scoring and the audit log rather than being
-		// discarded.
-		//
-		// TODO(validator): decide how a two-path operation is validated. The
-		// options are a second observation per event, which changes the
-		// one-event-one-decision shape the pipeline assumes, or a Target pair
-		// in capability.Observation, which touches the wire format. Both are
-		// larger than this bridge and neither should be chosen by default.
+		// Target. This one is about the source, with the destination beside
+		// it. The collector reports the destination as an event of its own, so
+		// that it is judged as a target too; see otherEnds in
+		// internal/telemetry.
 		obs.Attributes = map[string]string{capability.AttrNewPath: e.File.NewPath}
 	}
 

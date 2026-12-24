@@ -277,23 +277,38 @@ func TestAFailedAccessDoesNotQualify(t *testing.T) {
 	}
 }
 
-// Only reading discloses. Writing to a credential path is tampering or
-// persistence — a real concern and a different one, belonging to a scorer that
-// does not exist.
-func TestOnlyAReadQualifiesAsAccess(t *testing.T) {
+// Only what lets the session read the file discloses it. Writing to a
+// credential path is tampering or persistence, a real concern and a different
+// one. A write that could also read, and a link or rename that puts the file
+// under another name, are access however they are labelled.
+func TestOnlyWhatCanReadQualifiesAsAccess(t *testing.T) {
 	e := seqEngine(t)
-	for _, kind := range []capability.Kind{
-		capability.KindFileWrite, capability.KindFileCreate, capability.KindFileDelete,
-		capability.KindFileChmod, capability.KindFileLink, capability.KindFileRename,
+	const wrOnly, rdWr, creat = 0x1, 0x2, 0x40
+	for _, tc := range []struct {
+		kind  capability.Kind
+		flags int32
+		want  bool
+	}{
+		{capability.KindFileWrite, 0, false},
+		{capability.KindFileWrite, wrOnly, false},
+		{capability.KindFileCreate, wrOnly | creat, false},
+		{capability.KindFileDelete, 0, false},
+		{capability.KindFileChmod, 0, false},
+		{capability.KindFileWrite, rdWr, true},
+		{capability.KindFileCreate, rdWr | creat, true},
+		{capability.KindFileCreate, creat, true},
+		{capability.KindFileLink, 0, true},
+		{capability.KindFileRename, 0, true},
 	} {
-		prev := fileEvent(kind, credentialPath)
+		prev := fileEvent(tc.kind, credentialPath)
 		prev.ID = "a-1"
+		prev.File.Flags = tc.flags
 		prev.Result = event.Result{Succeeded: true}
 
 		a := scoreWith(t, e, egressReq("e-1", capability.KindNetConnect, egressTarget,
 			history().withRecent(*prev)))
-		if f := seq(a); f != nil {
-			t.Errorf("%s on a credential path qualified as access: %+v", kind, *f)
+		if f := seq(a); (f != nil) != tc.want {
+			t.Errorf("%s with flags %#x on a credential path: access %v, want %v", tc.kind, tc.flags, f != nil, tc.want)
 		}
 	}
 }

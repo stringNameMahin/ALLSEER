@@ -96,17 +96,16 @@ func newDecodableRecord(typ abi.EventType) []byte {
 // OffsetEventPayload. Naming them once keeps the tests from repeating the
 // arithmetic and getting it subtly wrong in one place.
 const (
-	offFileInode   = abi.OffsetEventPayload + abi.OffsetFilePayloadInode
-	offFileDevice  = abi.OffsetEventPayload + abi.OffsetFilePayloadDevice
-	offFileBytes   = abi.OffsetEventPayload + abi.OffsetFilePayloadBytes
-	offFileFlags   = abi.OffsetEventPayload + abi.OffsetFilePayloadFlags
-	offFileMode    = abi.OffsetEventPayload + abi.OffsetFilePayloadMode
-	offFilePath    = abi.OffsetEventPayload + abi.OffsetFilePayloadPath
-	offFileNewPath = abi.OffsetEventPayload + abi.OffsetFilePayloadNewPath
-	offFileDirfd   = abi.OffsetEventPayload + abi.OffsetFilePayloadDirfd
-	offFilePFlags  = abi.OffsetEventPayload + abi.OffsetFilePayloadPathFlags
-	offFileDir     = abi.OffsetEventPayload + abi.OffsetFilePayloadDir
-	offExecFlags   = abi.OffsetEventPayload + abi.OffsetExecPayloadFlags
+	offFileInode  = abi.OffsetEventPayload + abi.OffsetFilePayloadInode
+	offFileDevice = abi.OffsetEventPayload + abi.OffsetFilePayloadDevice
+	offFileBytes  = abi.OffsetEventPayload + abi.OffsetFilePayloadBytes
+	offFileFlags  = abi.OffsetEventPayload + abi.OffsetFilePayloadFlags
+	offFileMode   = abi.OffsetEventPayload + abi.OffsetFilePayloadMode
+	offFilePath   = abi.OffsetEventPayload + abi.OffsetFilePayloadPath
+	offFileDirfd  = abi.OffsetEventPayload + abi.OffsetFilePayloadDirfd
+	offFilePFlags = abi.OffsetEventPayload + abi.OffsetFilePayloadPathFlags
+	offFileDir    = abi.OffsetEventPayload + abi.OffsetFilePayloadDir
+	offExecFlags  = abi.OffsetEventPayload + abi.OffsetExecPayloadFlags
 
 	offNetSaddr    = abi.OffsetEventPayload + abi.OffsetNetPayloadSaddr
 	offNetDaddr    = abi.OffsetEventPayload + abi.OffsetNetPayloadDaddr
@@ -154,10 +153,10 @@ func TestEventSizeIsTheGeneratedRecordSize(t *testing.T) {
 	// the generator. abi has the same assertion; having it on both sides means
 	// a generator bug producing self-consistent nonsense fails here too.
 	//
-	// 2680 = 8 timestamp + 4 type + 4 ret + 4 version + 4 pad + 56 proc
-	//      + 2600 payload union (the file payload, PathMax 1024 since ABI v7),
-	//      counting version and its pad.
-	const want = 2680
+	// 2152 = 8 timestamp + 4 type + 4 ret + 4 version + 4 pad + 56 proc
+	//      + 2072 payload union (the link payload, two names of PathMax 1024
+	//      since ABI v8), counting version and its pad.
+	const want = 2152
 	if got != want {
 		t.Errorf("EventSize() = %d, want %d (8 + 4 + 4 + 4 + 4 + %d + %d)",
 			got, want, abi.SizeofProc, abi.SizeofPayload)
@@ -361,10 +360,6 @@ func TestDecodeFileEventReadsEveryField(t *testing.T) {
 	put32(raw, offFileDirfd, uint32(0xFFFFFF9C)) // AT_FDCWD; ignored for an absolute path
 	putStr(raw, offFileDir, "ignored/")
 	putStr(raw, offFilePath, "/home/dev/project/src/index.js")
-	// new_path is set on a type that does not define it, and must not be read:
-	// reporting a destination for an operation that has none would put a
-	// rename's evidence on a write.
-	putStr(raw, offFileNewPath, "/tmp/should-not-appear")
 
 	e := decode(t, raw)
 
@@ -395,27 +390,29 @@ func TestDecodeFileEventReadsEveryField(t *testing.T) {
 	}
 }
 
-// The rename destination is read for a rename and for nothing else.
-func TestRenameCarriesTheDestination(t *testing.T) {
-	raw := newRecord(abi.EvtFileRename)
-	putStr(raw, offFilePath, "payload.sh")
-	putStr(raw, offFileNewPath, "/etc/cron.d/job")
-
-	e := decode(t, raw)
-	if e.Capability != capability.KindFileRename {
-		t.Fatalf("Capability = %q", e.Capability)
+// A rename and a link carry the same two names, each the kernel's own walk.
+func TestTwoNameRecordsCarryBothNames(t *testing.T) {
+	put := func(raw []byte, off int, name string, flagsOff int, flags abi.PathFlag) {
+		putStr(raw, abi.OffsetEventPayload+off, name)
+		put32(raw, abi.OffsetEventPayload+flagsOff, uint32(flags))
 	}
-	if e.File.Path != "payload.sh" || e.File.NewPath != "/etc/cron.d/job" {
-		t.Errorf("path = %q, new_path = %q", e.File.Path, e.File.NewPath)
-	}
-
-	for _, typ := range []abi.EventType{abi.EvtFileOpen, abi.EvtFileWrite, abi.EvtFileUnlink, abi.EvtFileChmod} {
+	for typ, kind := range map[abi.EventType]capability.Kind{
+		abi.EvtFileRename: capability.KindFileRename, abi.EvtFileLink: capability.KindFileLink,
+	} {
 		raw := newRecord(typ)
-		putStr(raw, offFilePath, "a")
-		putStr(raw, offFileNewPath, "b")
-		if e := decode(t, raw); e.File.NewPath != "" {
-			t.Errorf("%s reported new_path = %q; the header defines that field for rename only",
-				typ, e.File.NewPath)
+		put(raw, abi.OffsetLinkPayloadSrc, "payload/ws/", abi.OffsetLinkPayloadSrcFlags, abi.AllseerDirComplete)
+		put(raw, abi.OffsetLinkPayloadDst, "job/cron.d/etc/", abi.OffsetLinkPayloadDstFlags, abi.AllseerDirComplete)
+		e := decode(t, raw)
+		if e.Capability != kind || e.File.Path != "/ws/payload" || e.File.NewPath != "/etc/cron.d/job" ||
+			!e.File.KernelPath || e.File.Truncated || e.File.Exchanged {
+			t.Errorf("%s = %s %+v", typ, e.Capability, e.File)
+		}
+
+		put(raw, abi.OffsetLinkPayloadSrc, "payload/ws/", abi.OffsetLinkPayloadSrcFlags,
+			abi.AllseerDirComplete|abi.AllseerPathExchanged)
+		put(raw, abi.OffsetLinkPayloadDst, "job/cron.d/etc/", abi.OffsetLinkPayloadDstFlags, abi.AllseerDirTruncated)
+		if e := decode(t, raw); !e.File.Exchanged || e.File.Path != "/ws/payload" || e.File.NewPath != "" {
+			t.Errorf("%s exchanged with an unfinished destination = %+v, want no destination", typ, e.File)
 		}
 	}
 }
@@ -1703,15 +1700,6 @@ func TestDecodeRefusesUnterminatedStrings(t *testing.T) {
 			build: func() []byte {
 				raw := newRecord(abi.EvtFileOpen)
 				fill(raw, offFilePath, abi.PathMax)
-				return raw
-			},
-		},
-		{
-			name: "rename destination", field: "file.new_path",
-			build: func() []byte {
-				raw := newRecord(abi.EvtFileRename)
-				putStr(raw, offFilePath, "/tmp/staged")
-				fill(raw, offFileNewPath, abi.PathMax)
 				return raw
 			},
 		},

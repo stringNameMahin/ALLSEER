@@ -67,7 +67,7 @@ var descriptors = []Descriptor{
 		Domain:           DomainFilesystem,
 		Summary:          "Rename or move a file, changing what a path refers to.",
 		BaselineSeverity: SeverityMedium,
-		Syscalls:         []string{"rename", "renameat", "renameat2"},
+		Syscalls:         []string{"rename", "renameat", "renameat2", "io_uring"},
 	},
 	{
 		// High rather than medium: making a dropped file executable is a

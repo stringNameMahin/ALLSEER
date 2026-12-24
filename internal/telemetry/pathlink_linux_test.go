@@ -45,6 +45,13 @@ func (lt *lockedThread) linkat(olddfd int, oldpath string, newdfd int, newpath s
 // linkat submits one IORING_OP_LINKAT. No link syscall is made.
 func (r *uring) linkat(t *testing.T, oldpath, newpath string) int {
 	t.Helper()
+	return r.pathPair(t, ioringOpLinkat, oldpath, newpath)
+}
+
+// pathPair submits one operation that takes two paths relative to the working
+// directory, which linkat and renameat lay out the same way.
+func (r *uring) pathPair(t *testing.T, op byte, oldpath, newpath string) int {
+	t.Helper()
 	o, err1 := syscall.BytePtrFromString(oldpath)
 	n, err2 := syscall.BytePtrFromString(newpath)
 	if err1 != nil || err2 != nil {
@@ -54,7 +61,7 @@ func (r *uring) linkat(t *testing.T, oldpath, newpath string) int {
 	for i := range sqe {
 		sqe[i] = 0
 	}
-	sqe[0] = ioringOpLinkat
+	sqe[0] = op
 	*(*int32)(unsafe.Pointer(&sqe[4])) = int32(fdcwd())
 	*(*uint64)(unsafe.Pointer(&sqe[8])) = uint64(uintptr(unsafe.Pointer(n)))
 	*(*uint64)(unsafe.Pointer(&sqe[16])) = uint64(uintptr(unsafe.Pointer(o)))

@@ -890,15 +890,16 @@ int proc_exit(struct trace_event_raw_sched_process_exit *ctx)
  * is what separates "a process read a file" from "a process was executed". */
 #define ALLSEER_FMODE_EXEC  0x20
 
-/* walk_dir writes the path of a directory into out, components reversed, and
- * returns what it could establish (enum allseer_path_flag).
+/* walk_path writes the path of a file or directory into out, components
+ * reversed, and returns what it could establish (enum allseer_path_flag).
  *
  * It follows d_parent up to the root of each mount and crosses into the parent
  * mount at its mountpoint, stopping at the namespace root (a mount that is its
  * own parent). The result is the path in the caller's mount namespace, not
- * relative to a chroot. Bounded by ALLSEER_DIR_DEPTH steps and ALLSEER_DIR_MAX
- * bytes; running out of either is DIR_TRUNCATED, never a shorter path. */
-static __always_inline __u32 walk_dir(struct dentry *dentry, struct vfsmount *vfsmnt, char *out)
+ * relative to a chroot. Bounded by ALLSEER_DIR_DEPTH steps and max bytes, which
+ * is a constant of at most ALLSEER_PATH_MAX; running out of either is
+ * DIR_TRUNCATED, never a shorter path. */
+static __always_inline __u32 walk_path(struct dentry *dentry, struct vfsmount *vfsmnt, char *out, const __u32 max)
 {
 	struct allseer_dir_buf *buf;
 	struct dentry *mnt_root, *parent;
@@ -940,26 +941,26 @@ static __always_inline __u32 walk_dir(struct dentry *dentry, struct vfsmount *vf
 			break;
 		}
 		name = BPF_CORE_READ(dentry, d_name.name);
-		n = bpf_probe_read_kernel_str(&buf->b[off & (ALLSEER_DIR_MAX - 1)], ALLSEER_NAME_BOUND, name);
+		n = bpf_probe_read_kernel_str(&buf->b[off & (ALLSEER_PATH_MAX - 1)], ALLSEER_NAME_BOUND, name);
 		if (n <= 1) {
 			flags |= ALLSEER_DIR_UNAVAILABLE;
 			done = 1;
 			break;
 		}
-		if (off + n >= ALLSEER_DIR_MAX) {
+		if (off + n >= max) {
 			flags |= ALLSEER_DIR_TRUNCATED;
 			done = 1;
 			break;
 		}
 		off += n;
-		buf->b[(off - 1) & (ALLSEER_DIR_MAX - 1)] = '/';
+		buf->b[(off - 1) & (ALLSEER_PATH_MAX - 1)] = '/';
 		dentry = parent;
 	}
 	if (!done)
 		flags |= ALLSEER_DIR_TRUNCATED;
 
-	buf->b[off & (ALLSEER_DIR_MAX - 1)] = 0;
-	bpf_probe_read_kernel_str(out, ALLSEER_DIR_MAX, buf->b);
+	buf->b[off & (ALLSEER_PATH_MAX - 1)] = 0;
+	bpf_probe_read_kernel_str(out, max, buf->b);
 	return flags;
 }
 
@@ -978,7 +979,7 @@ static __always_inline __u32 capture_base_dir(struct task_struct *task, __s32 df
 
 	if (dfd == ALLSEER_AT_FDCWD) {
 		BPF_CORE_READ_INTO(&p, task, fs, pwd);
-		return ALLSEER_DIR_CWD | walk_dir(p.dentry, p.mnt, out);
+		return ALLSEER_DIR_CWD | walk_path(p.dentry, p.mnt, out, ALLSEER_DIR_MAX);
 	}
 
 	files = BPF_CORE_READ(task, files);
@@ -991,7 +992,7 @@ static __always_inline __u32 capture_base_dir(struct task_struct *task, __s32 df
 	if (!f)
 		return ALLSEER_DIR_FD | ALLSEER_DIR_UNAVAILABLE;
 	BPF_CORE_READ_INTO(&p, f, f_path);
-	return ALLSEER_DIR_FD | walk_dir(p.dentry, p.mnt, out);
+	return ALLSEER_DIR_FD | walk_path(p.dentry, p.mnt, out, ALLSEER_DIR_MAX);
 }
 
 /* capture_fd_identity records the inode and superblock device of the file a
@@ -1945,24 +1946,16 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 	return 0;
 }
 
-/* path_link: fentry on security_path_link, which every hard link reaches once
- * the kernel has resolved both names: link(2), linkat(2) and io_uring's
- * IORING_OP_LINKAT alike.
- *
- * A hard link gives an existing file a second name, and a path-based denial on
- * the first name says nothing about the second. So the link is the act worth
- * reporting, named by the file it points at. bpf_d_path is not allowed on this
- * hook, so both names come from walk_dir. The kernel refuses a link across
- * mounts before this hook, so the destination directory's mount is the
- * source's too.
- *
- * protected_hardlinks is checked before this hook, so a link to a file the
- * caller could not link never reaches it. What does reach it can still be
- * refused afterwards by an LSM or the filesystem, so the record carries
- * ALLSEER_EVT_F_OUTCOME_UNKNOWN, as file_open's do.
- */
-SEC("fentry/security_path_link")
-int BPF_PROG(path_link, struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
+/* report_two_names submits a record for an operation that gives a file another
+ * name: which file, by the kernel's own name for it, and the name it gets.
+ * bpf_d_path is not allowed on these hooks, so both come from walk_path. The
+ * kernel refuses both operations across mounts before either hook, so one
+ * mount serves both names. What reaches the hooks can still be refused
+ * afterwards by an LSM or the filesystem, so the record carries
+ * ALLSEER_EVT_F_OUTCOME_UNKNOWN, as file_open's do. */
+static __always_inline int report_two_names(enum allseer_event_type type, struct dentry *old_dentry,
+					    const struct path *new_dir, struct dentry *new_dentry,
+					    __u32 src_flags)
 {
 	struct allseer_event *e;
 	allseer_cgroup_id_t cgroup_id;
@@ -1981,7 +1974,7 @@ int BPF_PROG(path_link, struct dentry *old_dentry, const struct path *new_dir, s
 	}
 
 	e->timestamp = bpf_ktime_get_ns();
-	e->type = ALLSEER_EVT_FILE_LINK;
+	e->type = type;
 	e->ret = 0;
 	e->version = ALLSEER_ABI_VERSION;
 	e->flags = ALLSEER_EVT_F_OUTCOME_UNKNOWN;
@@ -2004,11 +1997,46 @@ int BPF_PROG(path_link, struct dentry *old_dentry, const struct path *new_dir, s
 	mnt = BPF_CORE_READ(new_dir, mnt);
 	e->payload.link.inode = BPF_CORE_READ(old_dentry, d_inode, i_ino);
 	e->payload.link.device = BPF_CORE_READ(old_dentry, d_inode, i_sb, s_dev);
-	e->payload.link.src_flags = walk_dir(old_dentry, mnt, e->payload.link.src);
-	e->payload.link.dst_flags = walk_dir(new_dentry, mnt, e->payload.link.dst);
+	e->payload.link.src_flags = src_flags |
+		walk_path(old_dentry, mnt, e->payload.link.src, ALLSEER_PATH_MAX);
+	e->payload.link.dst_flags =
+		walk_path(new_dentry, mnt, e->payload.link.dst, ALLSEER_PATH_MAX);
 
 	bpf_ringbuf_submit(e, allseer_submit_flags());
 	return 0;
+}
+
+/* path_link: fentry on security_path_link, which every hard link reaches once
+ * the kernel has resolved both names: link(2), linkat(2) and io_uring's
+ * IORING_OP_LINKAT alike.
+ *
+ * A hard link gives an existing file a second name, and a path-based denial on
+ * the first name says nothing about the second. So the link is the act worth
+ * reporting, named by the file it points at.
+ *
+ * protected_hardlinks is checked before this hook, so a link to a file the
+ * caller could not link never reaches it. */
+SEC("fentry/security_path_link")
+int BPF_PROG(path_link, struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
+{
+	return report_two_names(ALLSEER_EVT_FILE_LINK, old_dentry, new_dir, new_dentry, 0);
+}
+
+/* RENAME_EXCHANGE, from include/uapi/linux/fs.h. */
+#define ALLSEER_RENAME_EXCHANGE  2
+
+/* path_rename: fentry on security_path_rename, which rename(2), renameat(2),
+ * renameat2(2) and IORING_OP_RENAMEAT all reach.
+ *
+ * Without it a file can be written where nothing objects and then moved to
+ * where a write would have been stopped, or a key moved out of its denied path
+ * and read there. Neither opens the protected name, so no other probe sees it. */
+SEC("fentry/security_path_rename")
+int BPF_PROG(path_rename, const struct path *old_dir, struct dentry *old_dentry,
+	     const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
+{
+	return report_two_names(ALLSEER_EVT_FILE_RENAME, old_dentry, new_dir, new_dentry,
+				flags & ALLSEER_RENAME_EXCHANGE ? ALLSEER_PATH_EXCHANGED : 0);
 }
 
 /* --- The privilege pairs -------------------------------------------------------
