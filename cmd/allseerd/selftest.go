@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
+
+	"github.com/stringNameMahin/ALLSEER/internal/daemon"
 )
 
 // selfTestArg makes allseerd run as the startup self-test's process instead of
@@ -21,9 +25,15 @@ const (
 	selfTestBadArgs    = 2
 	selfTestGateClosed = 3
 	selfTestOpened     = 4
+	selfTestStepFailed = 5
 )
 
-// selfTestChild waits on the gate, then opens path once. The daemon moves it
+// selfTestExit in place of the path makes the process exit at once. The
+// self-test process executes itself with it as its last step.
+const selfTestExit = "exit"
+
+// selfTestChild waits on the gate, then opens path once and takes the steps
+// that prove the other probes. The daemon moves it
 // into the self-test cgroup and tracks that cgroup before releasing the gate,
 // so the open is the first thing it does that telemetry can see. path never
 // exists; an open that succeeds means the self-test picked a name it should
@@ -31,6 +41,9 @@ const (
 func selfTestChild(args []string) int {
 	if len(args) != 1 {
 		return selfTestBadArgs
+	}
+	if args[0] == selfTestExit {
+		return selfTestOK
 	}
 	gate := os.NewFile(3, "gate")
 	var b [1]byte
@@ -44,7 +57,37 @@ func selfTestChild(args []string) int {
 		_ = syscall.Close(fd)
 		return selfTestOpened
 	}
+	if err := selfTestSteps(); err != nil {
+		return selfTestStepFailed
+	}
 	return selfTestOK
+}
+
+// selfTestSteps performs one operation for each of the other probes the
+// self-test proves, ending with an exec that does not return.
+//
+// The pauses let the smallest ring a configuration allows empty in between: a
+// record lost to a full ring would read as a probe that does not work.
+func selfTestSteps() error {
+	const pause = 5 * time.Millisecond
+	time.Sleep(pause)
+	fd, err := syscall.Open(daemon.SelfTestDir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	_ = syscall.Close(fd)
+	time.Sleep(pause)
+	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	to := &syscall.SockaddrInet4{Port: daemon.SelfTestPort, Addr: netip.MustParseAddr(daemon.SelfTestAddr).As4()}
+	if err := syscall.Connect(s, to); err != nil {
+		return err
+	}
+	_ = syscall.Close(s)
+	time.Sleep(pause)
+	return syscall.Exec("/proc/self/exe", []string{"allseerd", selfTestArg, selfTestExit}, nil)
 }
 
 // selfTestProber starts this binary as the self-test process, held on a gate

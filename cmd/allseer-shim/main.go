@@ -468,8 +468,7 @@ func watchDaemon(ctx context.Context, c *ipc.SocketClient, sid string, kill func
 			kill("the governance daemon restarted without it")
 			return
 		}
-		// Any answer, an error included, is a daemon that is there.
-		if err == nil || pe != nil {
+		if governs(err) {
 			downSince = time.Time{}
 			continue
 		}
@@ -481,10 +480,21 @@ func watchDaemon(ctx context.Context, c *ipc.SocketClient, sid string, kill func
 			continue
 		}
 		fmt.Fprintf(os.Stderr,
-			"\n[allseer] the governance daemon has not answered for %s; stopping the agent\n", grace)
+			"\n[allseer] the governance daemon has not answered for %s; stopping the agent (%v)\n", grace, err)
 		kill("the governance daemon is gone")
 		return
 	}
+}
+
+// governs reports whether an answer to GetSession came from a daemon that is
+// there and working. An error from the daemon counts, except the one that says
+// it has stopped judging events.
+func governs(err error) bool {
+	var pe *ipc.Error
+	if err == nil {
+		return true
+	}
+	return errors.As(err, &pe) && pe.Code != ipc.ErrCodeStalled
 }
 
 func printEnvelope(r *ipc.CreateSessionResponse, quiet bool) {

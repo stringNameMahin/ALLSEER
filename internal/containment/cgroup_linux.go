@@ -101,6 +101,13 @@ func (m *Manager) Sweep(ctx context.Context) (SweepResult, error) {
 	if err != nil {
 		return out, err
 	}
+	// Every group is told to freeze before any is waited for, so one that is
+	// slow to stop does not leave the rest running.
+	for _, g := range groups {
+		if pop, err := g.Populated(); err != nil || pop {
+			_ = g.write("cgroup.freeze", "1")
+		}
+	}
 	for _, g := range groups {
 		pop, err := g.Populated()
 		if err != nil || pop {

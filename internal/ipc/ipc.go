@@ -183,6 +183,9 @@ type SelfTestResult struct {
 	// Probe names the program family the check proves, e.g. "openat".
 	Probe string `json:"probe"`
 
+	// Proved is every probe family the last check saw report.
+	Proved []string `json:"proved,omitempty"`
+
 	// Detail says what was checked, or why the check failed.
 	Detail string `json:"detail"`
 
@@ -226,7 +229,8 @@ type StatusResponse struct {
 	// Mode is the configured default enforcement mode.
 	Mode policy.Mode `json:"mode"`
 
-	// SelfTest is the startup check that the critical probe actually reports.
+	// SelfTest is the latest check that the critical probes actually report.
+	// It runs at startup and is repeated while sessions are live.
 	SelfTest SelfTestResult `json:"self_test"`
 
 	// RefusedRequests counts control requests rejected because the caller was
@@ -241,8 +245,12 @@ type StatusResponse struct {
 	// processes in them. See allseerctl leftovers.
 	Leftovers int `json:"leftovers"`
 
-	// TelemetryHealthy reports whether the attribution floor is attached and
-	// the startup self-test passed. Probes merely being attached is not enough.
+	// LoopLag is how long ago the dispatch loop last ran. Every event is judged
+	// on that loop, so a large value means nothing is being governed.
+	LoopLag time.Duration `json:"loop_lag_ns"`
+
+	// TelemetryHealthy reports whether the attribution floor is attached, the
+	// latest self-test passed and the dispatch loop is running. Probes merely being attached is not enough.
 	// False means the daemon is running but governing nothing, the most
 	// dangerous state the system can be in because it looks fine.
 	TelemetryHealthy bool `json:"telemetry_healthy"`
@@ -318,6 +326,8 @@ const (
 	ErrCodePermissionDenied ErrorCode = "permission_denied"
 	ErrCodeVersionMismatch  ErrorCode = "version_mismatch"
 	ErrCodeInternal         ErrorCode = "internal"
+	// ErrCodeStalled means the daemon answered but has stopped judging events.
+	ErrCodeStalled ErrorCode = "stalled"
 	// ErrCodeBusy means a limit was reached; the same call can succeed later.
 	ErrCodeBusy ErrorCode = "busy"
 )

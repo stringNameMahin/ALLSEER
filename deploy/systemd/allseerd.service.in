@@ -3,21 +3,58 @@ Description=ALLSEER governance daemon for AI coding agents
 After=local-fs.target
 
 [Service]
-Type=simple
+# The daemon reports ready once its probes have been shown to work and its
+# socket answers, then once a second from the loop that judges events. When
+# that loop stops, systemd kills the daemon.
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
+TimeoutAbortSec=5
 ExecStart=@BINDIR@/allseerd --config @SYSCONFDIR@/allseerd.yaml
-# A crash leaves the agents it governed running. The restarted daemon freezes
-# them at startup; allseerctl leftovers lists, thaws or kills them.
+# Runs whenever the daemon is gone: a clean stop leaves nothing to freeze, and
+# after a crash, a hang or a restart that fails it stops the agents instead of
+# leaving them running unobserved. allseerctl leftovers lists, thaws or kills
+# them.
+ExecStopPost=@BINDIR@/allseerd --freeze-leftovers
 Restart=on-failure
 RestartSec=1
 # The daemon ends its sessions on SIGTERM, within daemon.shutdown_grace.
 TimeoutStopSec=45
+
 RuntimeDirectory=allseer
 RuntimeDirectoryMode=0755
 StateDirectory=allseer
 StateDirectoryMode=0700
+UMask=0077
+
+# Agents run in their own cgroups, outside these limits.
 LimitMEMLOCK=infinity
+LimitNOFILE=65536
+LimitCORE=0
+MemoryMax=2G
+TasksMax=512
+OOMScoreAdjust=-900
+
+# What the daemon needs: loading and attaching probes, managing session
+# cgroups, reading other users' /proc entries and workspaces, signalling
+# agents. It opens no network connection.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_KILL CAP_CHOWN CAP_FOWNER
 NoNewPrivileges=yes
-ProtectSystem=full
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

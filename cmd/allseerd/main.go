@@ -27,6 +27,7 @@ import (
 	"github.com/stringNameMahin/ALLSEER/internal/logging"
 	"github.com/stringNameMahin/ALLSEER/internal/policy"
 	"github.com/stringNameMahin/ALLSEER/internal/risk"
+	"github.com/stringNameMahin/ALLSEER/internal/sdnotify"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry"
 )
 
@@ -60,6 +61,7 @@ func run(args []string) int {
 		mode        = fs.String("mode", "", "Override policy.default_mode")
 		cgroupBase  = fs.String("cgroup-base", "", "Directory session cgroups are created in")
 		check       = fs.Bool("check", false, "Validate configuration and exit")
+		freeze      = fs.Bool("freeze-leftovers", false, "Freeze the agents a dead daemon left running, and exit")
 		version     = fs.Bool("version", false, "Print version and exit")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -73,6 +75,12 @@ func run(args []string) int {
 	// where diagnostics go has been read.
 	log := slog.New(logging.NewRedactingHandler(
 		slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}), logging.DefaultRedactor()))
+
+	// Before the configuration: whatever stopped the daemon may be a file it
+	// can no longer read.
+	if *freeze {
+		return freezeLeftovers(log, *cgroupBase)
+	}
 
 	cfg, err := config.FileLoader{}.Load(context.Background(), *cfgPath)
 	if err != nil {
@@ -121,6 +129,28 @@ func run(args []string) int {
 		syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
+	mgr, err := containment.NewManager(*cgroupBase)
+	if err != nil {
+		log.Error("session cgroups", "err", err)
+		return 1
+	}
+	caps := mgr.Capabilities()
+	if !caps.Freeze {
+		log.Error("cgroup.freeze is unavailable; sessions could not be contained")
+		return 1
+	}
+	// One daemon per base. Without this a second daemon would freeze or kill
+	// the first one's live sessions as leftovers.
+	if err := mgr.Lock(); err != nil {
+		log.Error("refusing to start", "base", mgr.Base(), "err", err)
+		return 1
+	}
+	defer func() { _ = mgr.Unlock() }()
+
+	// Before anything else that can refuse to start, so a daemon that cannot
+	// come back still stops the agents its predecessor left running.
+	leftovers := sweep(ctx, log, mgr)
+
 	rs, err := policy.NewLoader().Load(ctx, cfg.Policy.RuleSetPath)
 	if err != nil {
 		log.Error("loading rule set", "err", err)
@@ -141,24 +171,6 @@ func run(args []string) int {
 		log.Error("building risk engine", "err", err)
 		return 1
 	}
-	mgr, err := containment.NewManager(*cgroupBase)
-	if err != nil {
-		log.Error("session cgroups", "err", err)
-		return 1
-	}
-	caps := mgr.Capabilities()
-	if !caps.Freeze {
-		log.Error("cgroup.freeze is unavailable; sessions could not be contained")
-		return 1
-	}
-	// One daemon per base. Without this a second daemon would freeze or kill
-	// the first one's live sessions as leftovers.
-	if err := mgr.Lock(); err != nil {
-		log.Error("refusing to start", "base", mgr.Base(), "err", err)
-		return 1
-	}
-	defer func() { _ = mgr.Unlock() }()
-
 	// After the lock: a daemon refused for the base must not create or touch
 	// the audit log of the one that holds it.
 	sink, err := audit.Open(cfg.Audit)
@@ -171,8 +183,6 @@ func run(args []string) int {
 		log.Error("audit log rotation failed; records continue in the current file, which keeps growing",
 			"path", cfg.Audit.Path, "err", err)
 	})
-	leftovers := sweep(ctx, log, mgr)
-
 	// Not the signal's context: a shutdown still reads the last events of the
 	// sessions it ends, and Close stops the stream after that.
 	tel, err := newTelemetry(context.WithoutCancel(ctx), cfg.Telemetry)
@@ -196,6 +206,7 @@ func run(args []string) int {
 		Version:   buildinfo.String(),
 		Prober:    selfTestProber,
 		Leftovers: leftovers,
+		Alive:     func() { notify(log, sdnotify.Alive) },
 	})
 	if err != nil {
 		log.Error("building daemon", "err", err)
@@ -221,7 +232,9 @@ func run(args []string) int {
 	log.Info("allseerd ready", "socket", cfg.Daemon.SocketPath, "mode", cfg.Policy.DefaultMode,
 		"audit", cfg.Audit.Path, "enforcer", daemon.MechanismCgroup, "cgroups", mgr.Base())
 
+	notify(log, sdnotify.Ready)
 	runErr := d.Run(ctx)
+	notify(log, sdnotify.Stopping)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
@@ -231,6 +244,38 @@ func run(args []string) int {
 		return 1
 	}
 	log.Info("allseerd stopped")
+	return 0
+}
+
+func notify(log *slog.Logger, state string) {
+	if err := sdnotify.Send(state); err != nil {
+		log.Error("reporting to the service manager", "state", state, "err", err)
+	}
+}
+
+// freezeLeftovers freezes every session cgroup that still holds processes. The
+// service runs it when the daemon is gone, however it went, so a crash, a hang
+// or a daemon that cannot restart stops the agents instead of leaving them
+// running unobserved. It needs no configuration, no rules and no probes.
+func freezeLeftovers(log *slog.Logger, base string) int {
+	mgr, err := containment.NewManager(base)
+	if err != nil {
+		log.Error("session cgroups", "err", err)
+		return 1
+	}
+	if err := mgr.Lock(); err != nil {
+		if errors.Is(err, containment.ErrBaseInUse) {
+			log.Info("a daemon is running; its sessions were left alone", "base", mgr.Base())
+			return 0
+		}
+		log.Error("refusing to act on session cgroups", "base", mgr.Base(), "err", err)
+		return 1
+	}
+	defer func() { _ = mgr.Unlock() }()
+	res := sweep(context.Background(), log, mgr)
+	if len(res.Frozen) < len(res.Populated) {
+		return 1
+	}
 	return 0
 }
 

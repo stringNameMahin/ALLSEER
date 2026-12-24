@@ -76,14 +76,17 @@ func runStatus(args []string) int {
 	health := "healthy"
 	switch {
 	case !st.SelfTest.Passed:
-		health = "UNHEALTHY: the startup self-test did not pass"
+		health = "UNHEALTHY: the self-test did not pass"
+	case !st.TelemetryHealthy && st.LoopLag > 0 && st.Coverage.FloorIntact:
+		health = fmt.Sprintf("UNHEALTHY: no event has been judged for %s", st.LoopLag.Round(time.Second))
 	case !st.TelemetryHealthy:
 		health = "UNHEALTHY: attribution floor missing"
 	}
 	fmt.Fprintf(w, "telemetry\t%s, %d probes attached, %d events, %d dropped\n", health, st.ProbesAttached,
 		st.Collector.EventsReceived, st.DroppedEvents)
 	if st.SelfTest.Passed {
-		fmt.Fprintf(w, "self-test\t%s probe reported a failed open in %s\n", st.SelfTest.Probe, st.SelfTest.Latency.Round(time.Millisecond))
+		fmt.Fprintf(w, "self-test\t%s probes reported, %s ago\n", strings.Join(st.SelfTest.Proved, ", "),
+			time.Since(st.SelfTest.At).Round(time.Second))
 	} else {
 		fmt.Fprintf(w, "self-test\tFAILED (%s probe): %s\n", st.SelfTest.Probe, st.SelfTest.Detail)
 	}

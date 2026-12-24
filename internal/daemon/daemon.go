@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/config"
@@ -31,6 +32,10 @@ import (
 
 // ErrTelemetryLost means the event stream ended while the daemon was running.
 var ErrTelemetryLost = errors.New("daemon: the telemetry stream ended; governance cannot continue")
+
+// ErrProbesSilent means the probes stopped reporting while the daemon was
+// running.
+var ErrProbesSilent = errors.New("daemon: the probes stopped reporting; governance cannot continue")
 
 // Telemetry is the live event source plus session attachment.
 type Telemetry interface {
@@ -112,6 +117,15 @@ type Options struct {
 	// DefaultSelfTestTimeout.
 	SelfTestTimeout time.Duration
 
+	// HealthEvery and HealthTimeout pace the self-test repeated while sessions
+	// are live. Zero uses DefaultHealthEvery and DefaultHealthTimeout.
+	HealthEvery   time.Duration
+	HealthTimeout time.Duration
+
+	// Alive is called from the dispatch loop once a second for as long as the
+	// loop runs. It must not block.
+	Alive func()
+
 	// Leftovers is what the startup sweep found: the session cgroups an
 	// earlier daemon left with processes in them, and which it froze.
 	Leftovers containment.SweepResult
@@ -169,6 +183,15 @@ type Daemon struct {
 	prober          Prober
 	selfTestTimeout time.Duration
 
+	healthEvery   time.Duration
+	healthTimeout time.Duration
+	health        health
+	// checks counts health checks still being cleaned up.
+	checks sync.WaitGroup
+	alive  func()
+	// lastTurn is when the dispatch loop last ran, in Unix nanoseconds.
+	lastTurn atomic.Int64
+
 	mu       sync.Mutex
 	sessions map[string]*sessionInfo
 
@@ -185,7 +208,7 @@ type Daemon struct {
 
 	sinkErrors uint64
 
-	// selfTestResult is the startup self-test's outcome. Sessions are refused
+	// selfTestResult is the latest self-test's outcome. Sessions are refused
 	// until it records a pass. Guarded by mu.
 	selfTestResult ipc.SelfTestResult
 }
@@ -234,6 +257,13 @@ func New(o Options) (*Daemon, error) {
 	if selfTestTimeout <= 0 {
 		selfTestTimeout = DefaultSelfTestTimeout
 	}
+	healthEvery, healthTimeout := o.HealthEvery, o.HealthTimeout
+	if healthEvery <= 0 {
+		healthEvery = DefaultHealthEvery
+	}
+	if healthTimeout <= 0 {
+		healthTimeout = DefaultHealthTimeout
+	}
 
 	d := &Daemon{
 		cfg:       o.Config,
@@ -250,6 +280,9 @@ func New(o Options) (*Daemon, error) {
 
 		prober:          o.Prober,
 		selfTestTimeout: selfTestTimeout,
+		healthEvery:     healthEvery,
+		healthTimeout:   healthTimeout,
+		alive:           o.Alive,
 		selfTestResult: ipc.SelfTestResult{
 			Probe:  SelfTestProbe,
 			Detail: "the startup self-test has not run",
@@ -351,8 +384,9 @@ func (d *Daemon) record(ctx context.Context, r decision.Record) error {
 }
 
 // Run dispatches events until ctx ends or the telemetry stream ends. The
-// second is a failure: every active session is ended as failed and its
-// process tree killed, because it can no longer be observed.
+// second is a failure, and so are probes that stop reporting: every active
+// session is ended as failed and its process tree killed, because it can no
+// longer be observed.
 func (d *Daemon) Run(ctx context.Context) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -362,13 +396,21 @@ func (d *Daemon) Run(ctx context.Context) error {
 		if len(d.draining) > 0 {
 			pump = time.After(drainEvery)
 		}
+		d.lastTurn.Store(time.Now().UnixNano())
 		select {
 		case <-ctx.Done():
 			return nil
 		case fn := <-d.control:
 			fn()
 		case <-tick.C:
+			if d.alive != nil {
+				d.alive()
+			}
 			d.reapOrphans(ctx)
+			if err := d.checkHealth(ctx); err != nil {
+				d.failAll(context.Background(), "the probes stopped reporting: "+err.Error())
+				return fmt.Errorf("%w: %v", ErrProbesSilent, err)
+			}
 		case <-pump:
 		case e, ok := <-events:
 			if !ok {
@@ -384,6 +426,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 func (d *Daemon) handleEvent(ctx context.Context, e *event.Event) {
 	d.handled++
+	if d.observeCheck(e) {
+		return
+	}
 	if dr := d.draining[e.SessionID]; dr != nil {
 		dr.last, dr.mark = time.Now(), 0
 	}
@@ -442,6 +487,8 @@ func (d *Daemon) failAll(ctx context.Context, reason string) {
 // never left running ungoverned or frozen when the daemon goes away.
 func (d *Daemon) Shutdown(ctx context.Context) {
 	d.failAll(ctx, "daemon shut down")
+	d.endCheck()
+	d.checks.Wait()
 	_ = d.audit.Flush(ctx)
 	d.hub.closeAll()
 }

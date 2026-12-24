@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,5 +140,23 @@ func TestInterruptBeforeReleaseCancelsTheSession(t *testing.T) {
 	cancelled, ended := f.calls()
 	if len(cancelled) != 1 || len(ended) != 0 {
 		t.Fatalf("cancelled %v, ended %v; want one cancel and no end", cancelled, ended)
+	}
+}
+
+// Only a daemon that is working keeps the agent running. One that answers to
+// say it has stopped judging is as good as gone.
+func TestAStalledDaemonDoesNotGovern(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, true},
+		{ipc.Errorf(ipc.ErrCodeBusy, "full"), true},
+		{ipc.Errorf(ipc.ErrCodeStalled, "nothing judged for 20s"), false},
+		{errors.New("connection refused"), false},
+	} {
+		if got := governs(c.err); got != c.want {
+			t.Errorf("governs(%v) = %v, want %v", c.err, got, c.want)
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,10 @@ type fakeTel struct {
 	unobservable []capability.Kind
 	// loss is what TakeLoss reports, once, for whichever session asks.
 	loss uint64
+	// dropped is the collector's cumulative loss count.
+	dropped atomic.Uint64
+	// families replaces the default family coverage.
+	families []telemetry.FamilyCoverage
 }
 
 func newFakeTel() *fakeTel {
@@ -50,11 +55,13 @@ func newFakeTel() *fakeTel {
 	}}
 }
 
-func (f *fakeTel) Events() <-chan event.Event               { return f.ch }
-func (f *fakeTel) Start(context.Context) error              { return nil }
-func (f *fakeTel) Close() error                             { return nil }
-func (f *fakeTel) Stats() event.SourceStats                 { return event.SourceStats{} }
-func (f *fakeTel) CollectorStats() telemetry.CollectorStats { return telemetry.CollectorStats{} }
+func (f *fakeTel) Events() <-chan event.Event  { return f.ch }
+func (f *fakeTel) Start(context.Context) error { return nil }
+func (f *fakeTel) Close() error                { return nil }
+func (f *fakeTel) Stats() event.SourceStats    { return event.SourceStats{} }
+func (f *fakeTel) CollectorStats() telemetry.CollectorStats {
+	return telemetry.CollectorStats{SourceStats: event.SourceStats{DroppedEvents: f.dropped.Load()}}
+}
 func (f *fakeTel) TakeLoss(context.Context, string) uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -65,8 +72,12 @@ func (f *fakeTel) TakeLoss(context.Context, string) uint64 {
 func (f *fakeTel) Coverage() telemetry.Coverage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	families := f.families
+	if families == nil {
+		families = []telemetry.FamilyCoverage{{Name: "path_link", Complete: !f.degraded}}
+	}
 	return telemetry.Coverage{FloorIntact: true, Observable: f.observe, EntryPoints: f.gaps, Degraded: f.degraded,
-		Unobservable: f.unobservable, Families: []telemetry.FamilyCoverage{{Name: "path_link", Complete: !f.degraded}}}
+		Unobservable: f.unobservable, Families: families}
 }
 func (f *fakeTel) AttachCgroup(_ context.Context, sid string, id uint64, _ int32) error {
 	f.mu.Lock()
@@ -344,6 +355,8 @@ func (s *memSink) order() []decision.RecordKind {
 // --- harness -----------------------------------------------------------------
 
 type rig struct {
+	// ran receives what Run returned.
+	ran    chan error
 	d      *Daemon
 	tel    *fakeTel
 	groups *fakeGroups
@@ -403,7 +416,8 @@ func newRigWith(t *testing.T, mode policy.Mode, timeout time.Duration, setup fun
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan struct{})
-	go func() { defer close(ran); _ = r.d.Run(ctx) }()
+	r.ran = make(chan error, 1)
+	go func() { defer close(ran); r.ran <- r.d.Run(ctx) }()
 	r.stop = func() { cancel(); <-ran }
 	srv := &ipc.SocketServer{Path: filepath.Join(t.TempDir(), "d.sock"), Mode: 0o600, Handler: r.d}
 	if err := srv.Listen(); err != nil {

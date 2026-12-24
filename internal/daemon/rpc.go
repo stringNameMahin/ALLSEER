@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/config"
 	"github.com/stringNameMahin/ALLSEER/internal/envelope"
@@ -78,6 +79,11 @@ func (d *Daemon) Call(ctx context.Context, peer ipc.Peer, method string, params 
 		}
 		if err := d.authorize(peer, req.SessionID); err != nil {
 			return nil, err
+		}
+		// The shim asks this to learn whether its agent is still governed. An
+		// answer from a daemon whose loop has stopped would say it is.
+		if lag := d.loopLag(); lag > stalledAfter {
+			return nil, ipc.Errorf(ipc.ErrCodeStalled, "the daemon has judged nothing for %s", lag.Round(time.Second))
 		}
 		return d.manager.Get(ctx, req.SessionID)
 	case ipc.MethodGetEnvelope:
@@ -748,6 +754,7 @@ func (d *Daemon) status() *ipc.StatusResponse {
 		}
 	}
 	selfTest, passed := d.selfTestPassed()
+	lag := d.loopLag()
 	return &ipc.StatusResponse{
 		SelfTest:          selfTest,
 		Version:           d.version,
@@ -755,7 +762,8 @@ func (d *Daemon) status() *ipc.StatusResponse {
 		Uptime:            d.now().Sub(d.started).Seconds(),
 		ActiveSessions:    d.activeCount(),
 		Mode:              d.cfg.Policy.DefaultMode,
-		TelemetryHealthy:  cov.FloorIntact && passed,
+		TelemetryHealthy:  cov.FloorIntact && passed && lag <= stalledAfter,
+		LoopLag:           lag,
 		ProbesAttached:    attached,
 		EnforcerMechanism: MechanismCgroup,
 		DroppedEvents:     cs.DroppedEvents,
