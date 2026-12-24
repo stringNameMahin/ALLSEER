@@ -79,7 +79,7 @@ func TestLayoutMatchesHandComputedExpectations(t *testing.T) {
 		}{
 			{"Proc", SizeofProc, 56, "8+8 + 6*4 + 16, already 8-aligned"},
 			{"FilePayload", SizeofFilePayload, 1576, "3*8 + 4*4 + 1024 + 512 (ABI v8 dropped the rename destination)"},
-			{"NetPayload", SizeofNetPayload, 56, "16+16 + 8 + 6*2 = 52, rounded up to the 8-byte alignment"},
+			{"NetPayload", SizeofNetPayload, 312, "16+16 + 8 + 6*2 + 4 + 256, already 8-aligned"},
 			{"ExecPayload", SizeofExecPayload, 1544, "2*4 + 1024 + 8*64"},
 			{"PrivState", SizeofPrivState, 96, "5*8 + 14*4, already 8-aligned"},
 			{"PrivPayload", SizeofPrivPayload, 208, "2*96 + 4*4"},
@@ -142,6 +142,8 @@ func TestLayoutMatchesHandComputedExpectations(t *testing.T) {
 			{"NetPayload.Daddr", OffsetNetPayloadDaddr, 16},
 			{"NetPayload.Bytes", OffsetNetPayloadBytes, 32},
 			{"NetPayload.Dport", OffsetNetPayloadDport, 42},
+			{"NetPayload.PathFlags", OffsetNetPayloadPathFlags, 52},
+			{"NetPayload.Path", OffsetNetPayloadPath, 56},
 
 			{"ExecPayload.Filename", OffsetExecPayloadFilename, 8},
 			{"ExecPayload.Argv", OffsetExecPayloadArgv, 1032},
@@ -182,8 +184,8 @@ func TestLayoutMatchesHandComputedExpectations(t *testing.T) {
 // the distinction is load-bearing: a reader who takes ABIVersion for a bound has
 // misread the contract as badly as one who takes PathMax for a version.
 func TestABIVersionIsAValueNotABound(t *testing.T) {
-	if ABIVersion != 8 {
-		t.Errorf("ABIVersion = %d, want 8; version 1 was the first numbered layout, version 2 "+
+	if ABIVersion != 9 {
+		t.Errorf("ABIVersion = %d, want 9; version 1 was the first numbered layout, version 2 "+
 			"reshaped struct allseer_priv_payload, version 3 added the openat directory capture, "+
 			"version 4 added PATH_LATE, which a version 3 reader would take for an entry-time path, "+
 			"version 5 turned the header's padding into `flags` and added PATH_KERNEL, so a version "+
@@ -191,6 +193,7 @@ func TestABIVersionIsAValueNotABound(t *testing.T) {
 			"version 6 added ALLSEER_EVT_FILE_LINK and its payload, which a version 5 reader refuses as unknown, "+
 			"version 7 raised ALLSEER_PATH_MAX from 256 to 1024, which moves every field after a path, "+
 			"version 8 gave a rename the link payload and that payload longer names, "+
+			"version 9 gave a connect the name of the unix socket it reached and added PATH_PSEUDO, "+
 			"and the number changes only when the bytes on the wire change or change meaning", ABIVersion)
 	}
 

@@ -196,6 +196,10 @@
           "description": "The path is the kernel's own fully resolved name for the opened file, so it is used as it stands rather than resolved in user space.",
           "type": "boolean"
         },
+        "pseudo": {
+          "description": "What was opened has no name in any filesystem: a pipe or a namespace reached through /proc. The path is what the caller passed.",
+          "type": "boolean"
+        },
         "path_late": {
           "description": "The path could not be read at syscall entry and was read at exit. For a successful open it is trusted only when the opened inode confirms it.",
           "type": "boolean"

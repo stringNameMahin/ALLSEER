@@ -212,7 +212,7 @@ const (
 	connectScratchOffDaddr         = 72
 	connectScratchOffFamily        = 88
 	connectScratchOffDport         = 90
-	connectScratchSize             = 96
+	connectScratchSize             = 360
 )
 
 // connectScratchMap returns the loaded object's connect_scratch, and fails the

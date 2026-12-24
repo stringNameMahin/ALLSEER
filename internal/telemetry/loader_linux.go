@@ -498,10 +498,9 @@ func (l *BPFLoader) RingBuffer(ctx context.Context, mapName string) (<-chan []by
 // This is the user-to-kernel channel the Loader contract describes: it is how
 // tracked_cgroups is populated, and so how kernel-side filtering is told what
 // to let through. For that map the key is an allseer_cgroup_id_t — a
-// little-endian __u64 on both supported targets — and the value is a single
-// allseer_tracked_t byte whose content carries no meaning: allseer_maps.h says
-// "presence in the map is the entire signal", and bpf/allseer.bpf.c tests the
-// lookup for NULL without dereferencing it.
+// little-endian __u64 on both supported targets, and the value is an
+// allseer_tracked_t, the cgroup's count of lost records, which starts at zero.
+// Presence of the key is what governs the cgroup.
 //
 // The widths are checked against what the loaded map declares, because that is
 // the one check available: the signature is []byte on both sides and no
@@ -544,10 +543,8 @@ func (l *BPFLoader) UpdateMap(ctx context.Context, mapName string, key, value []
 //
 // The other half of UpdateMap, and what DetachSession will be built on. The
 // filter map's contract makes removal the only way to stop watching a cgroup:
-// allseer_maps.h declares the value as allseer_tracked_t and says "presence in
-// the map is the entire signal", and bpf/allseer.bpf.c tests the lookup for
-// NULL without dereferencing it. Writing a zero over the entry would therefore
-// change nothing the probe can see, while looking from Go exactly like it had.
+// presence of the key is what governs it, so writing a zero over the entry
+// would change nothing but its loss count.
 //
 // Deleting a key the map does not hold reports ErrMapKeyNotFound rather than
 // nil. It is not an error the caller must treat as fatal — see the sentinel —
@@ -591,6 +588,36 @@ func (l *BPFLoader) DeleteMap(ctx context.Context, mapName string, key []byte) e
 		return fmt.Errorf("telemetry: deleting from map %q: %w", mapName, err)
 	}
 	return nil
+}
+
+// LookupMap returns the value a map holds for key, or ErrMapKeyNotFound.
+func (l *BPFLoader) LookupMap(ctx context.Context, mapName string, key []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if err := l.readyLocked(); err != nil {
+		return nil, err
+	}
+	m, err := l.module.GetMap(mapName)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: map %q: %w", mapName, err)
+	}
+	if len(key) == 0 || len(key) != m.KeySize() {
+		return nil, fmt.Errorf("%w: map %q takes a %d-byte key, got %d",
+			ErrMapValueSize, mapName, m.KeySize(), len(key))
+	}
+	v, err := m.GetValue(unsafe.Pointer(&key[0]))
+	if errors.Is(err, syscall.ENOENT) {
+		return nil, fmt.Errorf("%w: map %q", ErrMapKeyNotFound, mapName)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: reading map %q: %w", mapName, err)
+	}
+	return v, nil
 }
 
 // ReadCounter returns a single-entry per-CPU counter map's value, summed across

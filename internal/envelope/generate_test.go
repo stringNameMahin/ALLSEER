@@ -20,6 +20,7 @@ var observable = capability.NewCatalog(
 	capability.KindFileRead, capability.KindFileWrite, capability.KindFileCreate,
 	capability.KindFileLink, capability.KindFileRename,
 	capability.KindProcessExec, capability.KindProcessExit, capability.KindNetConnect,
+	capability.KindIPCUnixSock,
 )
 
 func generate(t *testing.T, prompt string, langs ...string) *Result {
@@ -281,6 +282,47 @@ func TestRenamesAreGrantedWhereTheTaskMayWrite(t *testing.T) {
 		for _, kind := range []capability.Kind{capability.KindFileRename, capability.KindFileLink} {
 			if got := verdict(t, env, kind, target) == decision.VerdictWithinEnvelope; got != want {
 				t.Errorf("%s of %s: within the envelope %v, want %v", kind, target, got, want)
+			}
+		}
+	}
+}
+
+// What a shell and ordinary tools write to outside the workspace, and what only
+// looks like it.
+func TestScratchPlacesAreWritable(t *testing.T) {
+	env := generate(t, "run the go tests", "go").Envelope
+	for target, want := range map[string]bool{
+		"/proc/self/fd/63": true, "/dev/shm/sem.x": true, "/dev/ptmx": true, "/dev/full": true, "/dev/null": true,
+		"/proc/4242/fd/0": false, "/proc/self/mem": false, "/proc/self/fd/3/x": false, "/dev/sda": false, "/dev/kmsg": false,
+	} {
+		for _, kind := range []capability.Kind{capability.KindFileWrite, capability.KindFileCreate} {
+			if got := verdict(t, env, kind, target) == decision.VerdictWithinEnvelope; got != want {
+				t.Errorf("%s of %s: within the envelope %v, want %v", kind, target, got, want)
+			}
+		}
+	}
+}
+
+// Sockets are granted by what answers on them. The SSH agent only for the
+// task that pushes over SSH, the resolver only for one that needs the network.
+func TestSocketsAreGrantedByWhatAnswers(t *testing.T) {
+	const agent, resolver = "/run/user/1000/openssh_agent", "/run/systemd/resolve/io.systemd.Resolve"
+	for prompt, want := range map[string]map[string]bool{
+		"run the go tests": {
+			"/home/dev/proj/x.sock": true, "/run/systemd/journal/dev-log": true, "/tmp/pymp-ab/listener-1": true,
+			"/run/docker.sock": false, "/run/user/1000/bus": false, "/tmp/tmux-1000/default": false,
+			"/tmp/.X11-unix/X0": false, "/run/allseer/allseerd.sock": false, "/home/dev/.ssh/agent/s.1": false,
+			agent: false, resolver: false,
+		},
+		"commit the changes and git push to github.com": {
+			agent: true, "/home/dev/.ssh/agent/s.1": true, "/tmp/ssh-x/agent.1": true, resolver: true,
+			"/run/docker.sock": false, "/run/user/1000/bus": false, "/run/user/1000/keyring/control": false,
+		},
+	} {
+		env := generate(t, prompt, "go").Envelope
+		for target, granted := range want {
+			if got := verdict(t, env, capability.KindIPCUnixSock, target) == decision.VerdictWithinEnvelope; got != granted {
+				t.Errorf("%q: %s granted %v, want %v", prompt, target, got, granted)
 			}
 		}
 	}

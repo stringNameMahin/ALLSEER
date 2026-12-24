@@ -97,6 +97,12 @@ const (
 	// Attached alone it reports every connect without a return value.
 	ProgSocketConnect = "socket_connect"
 
+	// ProgUnixConnect is the fentry/security_unix_stream_connect program. It
+	// emits nothing: it puts the kernel's own name for the socket reached into
+	// the scratch entry ProgConnectExit completes. Without it a unix socket is
+	// named by what the process passed, which can be relative or a symlink.
+	ProgUnixConnect = "unix_connect"
+
 	// ProgPathLink is the fentry/security_path_link program, emitting
 	// ALLSEER_EVT_FILE_LINK: a hard link, named by the file it points at and
 	// the name it creates.
@@ -219,6 +225,10 @@ const (
 	// FamilySocketConnect is the one-program family over
 	// security_socket_connect, on the same terms as FamilyFileOpen.
 	FamilySocketConnect = "socket_connect"
+
+	// FamilyUnixConnect is the one-program family over
+	// security_unix_stream_connect.
+	FamilyUnixConnect = "unix_connect"
 
 	// FamilyPathLink is the one-program family over security_path_link.
 	FamilyPathLink = "path_link"
@@ -396,6 +406,15 @@ func AllProbes() []ProbeDescriptor {
 			// sendto and sendmsg are not listed: an unconnected datagram and
 			// TCP Fast Open never call it.
 			Syscalls: []string{"connect", "io_uring"},
+		},
+		{
+			Name:        ProgUnixConnect,
+			Family:      FamilyUnixConnect,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_unix_stream_connect",
+			Emits:       abi.EvtUnknown,
+			Optional:    true,
+			Syscalls:    []string{"connect"},
 		},
 		{
 			Name:        ProgPathLink,

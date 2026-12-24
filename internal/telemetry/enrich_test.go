@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 
@@ -516,6 +517,76 @@ func TestSameDeviceDecodesBothEncodings(t *testing.T) {
 		}
 		if sameDevice(stat, c.major<<20|(c.minor+1)&0xfffff) {
 			t.Errorf("%d:%d matched a different minor", c.major, c.minor)
+		}
+	}
+}
+
+// A shell's <(command) and /dev/stderr are opens of the process's own
+// descriptor. They are named the same for every process, so an envelope can
+// allow them, and only when it really was the process's own.
+func TestOwnDescriptorsAreNamedAlike(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(int(r.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	me, fd := int32(os.Getpid()), strconv.Itoa(int(r.Fd()))
+	self := "/proc/" + strconv.Itoa(int(me)) + "/fd/"
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink("/proc/self/fd/"+fd, link); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Symlink("/proc/self/fd/9999", gone); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name, path string
+		pid        int32
+		ok, pseudo bool
+		inode      uint64
+		want       string
+	}{
+		{"by its proc name", "/proc/self/fd/" + fd, me, true, true, st.Ino, "/proc/self/fd/" + fd},
+		{"by /dev/fd", "/dev/fd/" + fd, me, true, true, st.Ino, "/proc/self/fd/" + fd},
+		{"already closed", "/dev/fd/9999", me, true, true, 7, "/proc/self/fd/9999"},
+		{"already reused for something else", "/dev/fd/" + fd, me, true, true, 7, "/proc/self/fd/" + fd},
+		{"through a link, confirmed", link, me, true, true, st.Ino, "/proc/self/fd/" + fd},
+		{"through a link to something else since", link, me, true, true, 7, ""},
+		{"through a link, closed", gone, me, true, true, 7, ""},
+		{"a file that is gone", "/dev/fd/9999", me, true, false, 7, ""},
+		{"refused by the kernel", "/dev/fd/9999", me, false, false, 0, "/proc/self/fd/9999"},
+		{"another process's", self + fd, 1, true, true, st.Ino, self + fd},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := openEvent(c.path, c.pid, 3, c.ok)
+			if !c.ok {
+				e.Result.ReturnCode = -13
+			}
+			e.File.Pseudo, e.File.Inode = c.pseudo, c.inode
+			err := (&PathEnricher{}).Enrich(context.Background(), e)
+			if e.File.ResolvedPath != c.want || (c.want == "") != (err != nil) {
+				t.Errorf("resolved %q, %v; want %q", e.File.ResolvedPath, err, c.want)
+			}
+		})
+	}
+}
+
+func TestOnlyFixedNamesMeanADescriptor(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/dev/stdin": true, "/dev/stderr": true, "/dev/fd/63": true, "/proc/self/fd/0": true, "/proc/12/fd/3": true,
+		"/dev/fd/../x": false, "/dev/fd/": false, "/dev/fdx": false, "/proc/self/fd/a": false,
+		"/proc/self/cwd/fd/3": false, "/proc/x/fd/3": false, "/tmp/link": false, "dev/fd/3": false,
+	} {
+		if got := descriptorName(path); got != want {
+			t.Errorf("descriptorName(%q) = %v", path, got)
 		}
 	}
 }

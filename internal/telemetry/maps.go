@@ -16,10 +16,12 @@ const (
 	MapEvents = "events"
 
 	// MapTrackedCgroups is the kernel-side filter set, written by UpdateMap
-	// and unwritten by DeleteMap.
+	// and unwritten by DeleteMap. Its values count the records each cgroup's
+	// processes lost, read by LookupMap.
 	MapTrackedCgroups = "tracked_cgroups"
 
-	// MapRingbufDrops counts records no probe could reserve space for, read by
+	// MapRingbufDrops counts records no probe could reserve space for, over
+	// every session, read by
 	// ReadCounter. Per-CPU, one slot, monotonic; allseer_maps.h states exactly
 	// what an increment does and does not mean.
 	MapRingbufDrops = "ringbuf_drops"

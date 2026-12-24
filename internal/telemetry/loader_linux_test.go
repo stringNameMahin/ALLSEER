@@ -88,7 +88,7 @@ func currentCgroupID(t *testing.T) uint64 {
 // at it.
 func trackedKV(id uint64) (key, value []byte) {
 	key = binary.NativeEndian.AppendUint64(nil, id)
-	return key, []byte{1}
+	return key, make([]byte, 8)
 }
 
 // The lifecycle rules the interface documents, none of which need a kernel.
@@ -108,7 +108,7 @@ func TestLoaderLifecycleWithoutLoading(t *testing.T) {
 	if _, err := l.RingBuffer(ctx, MapEvents); !errors.Is(err, ErrNotLoaded) {
 		t.Errorf("RingBuffer before Load = %v, want ErrNotLoaded", err)
 	}
-	if err := l.UpdateMap(ctx, MapTrackedCgroups, make([]byte, 8), []byte{1}); !errors.Is(err, ErrNotLoaded) {
+	if err := l.UpdateMap(ctx, MapTrackedCgroups, make([]byte, 8), make([]byte, 8)); !errors.Is(err, ErrNotLoaded) {
 		t.Errorf("UpdateMap before Load = %v, want ErrNotLoaded", err)
 	}
 
@@ -601,8 +601,8 @@ func TestUpdateMapRefusesWrongWidths(t *testing.T) {
 		name       string
 		key, value []byte
 	}{
-		{"short key", make([]byte, 4), []byte{1}},
-		{"long key", make([]byte, 16), []byte{1}},
+		{"short key", make([]byte, 4), make([]byte, 8)},
+		{"long key", make([]byte, 16), make([]byte, 8)},
 		{"short value", make([]byte, 8), nil},
 		{"long value", make([]byte, 8), []byte{1, 2}},
 	} {
@@ -614,7 +614,7 @@ func TestUpdateMapRefusesWrongWidths(t *testing.T) {
 		})
 	}
 
-	if err := l.UpdateMap(ctx, "no_such_map", make([]byte, 8), []byte{1}); err == nil {
+	if err := l.UpdateMap(ctx, "no_such_map", make([]byte, 8), make([]byte, 8)); err == nil {
 		t.Error("UpdateMap on an unknown map succeeded")
 	}
 }

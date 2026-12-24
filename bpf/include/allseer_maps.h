@@ -75,16 +75,15 @@
  * agent performs, from user space, racing the child's first syscall. */
 typedef __u64 allseer_cgroup_id_t;
 
-/* Value of `tracked_cgroups`. Presence in the map is the entire signal: a
- * lookup that returns non-NULL means this cgroup is governed.
+/* Value of `tracked_cgroups`: how many records this cgroup's processes lost to
+ * a full ring buffer. Presence in the map is what makes a cgroup governed; the
+ * count says nothing about that, and an entry starts at zero.
  *
- * There is nothing useful to carry alongside it. The session a cgroup belongs
- * to is a Go string, resolved in user space from the cgroup_id the record
- * already carries, so putting an identifier here would duplicate a mapping that
- * only user space can complete. It is one byte rather than a struct so that
- * adding a field is a visible ABI change on both sides instead of a silent
- * reinterpretation of padding. */
-typedef __u8 allseer_tracked_t;
+ * Counted per cgroup because the ring is shared. A session that floods it must
+ * not make every other session on the host read as incomplete, and a session
+ * whose own record was lost must not go uncharged. User space reads it and
+ * never writes it after creating the entry. */
+typedef __u64 allseer_tracked_t;
 
 /* Capacity of `ringbuf_drops`. One slot, because there is one thing to count.
  *
@@ -525,6 +524,9 @@ struct allseer_connect_scratch {
     __u16 dport;
     __u16 protocol;     /* set by security_socket_connect, else zero */
     __u16 sock_type;    /* likewise */
+    __u32 path_flags;   /* AF_UNIX: set there and by security_unix_stream_connect */
+    __u32 _pad;
+    char  path[ALLSEER_UNIX_PATH_MAX];
 };
 
 /* Capacity of `priv_scratch`, in entries.

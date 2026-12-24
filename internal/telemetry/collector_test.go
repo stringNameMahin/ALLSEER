@@ -26,13 +26,24 @@ type fakeLoader struct {
 	tracked   map[uint64]bool
 	refuse    map[string]bool
 	drops     uint64
+	lost      map[uint64]uint64 // per cgroup
+	lookupErr error
 	closed    bool
 	attached  []string
 	closeOnce sync.Once
 }
 
 func newFakeLoader() *fakeLoader {
-	return &fakeLoader{raw: make(chan []byte, 64), tracked: map[uint64]bool{}, refuse: map[string]bool{}}
+	return &fakeLoader{raw: make(chan []byte, 64), tracked: map[uint64]bool{}, refuse: map[string]bool{},
+		lost: map[uint64]uint64{}}
+}
+
+// lose is the kernel dropping n records of one cgroup's processes.
+func (f *fakeLoader) lose(cgroup, n uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.drops += n
+	f.lost[cgroup] += n
 }
 
 func (f *fakeLoader) Load(context.Context, string) error { return nil }
@@ -49,11 +60,26 @@ func (f *fakeLoader) DetachAll(context.Context) error { return nil }
 func (f *fakeLoader) RingBuffer(context.Context, string) (<-chan []byte, error) {
 	return f.raw, nil
 }
-func (f *fakeLoader) UpdateMap(_ context.Context, _ string, key, _ []byte) error {
+func (f *fakeLoader) UpdateMap(_ context.Context, _ string, key, value []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(value) != 8 || binary.NativeEndian.Uint64(value) != 0 {
+		return fmt.Errorf("value % x, want eight zero bytes: it is the cgroup's loss count", value)
+	}
 	f.tracked[binary.NativeEndian.Uint64(key)] = true
 	return nil
+}
+func (f *fakeLoader) LookupMap(_ context.Context, _ string, key []byte) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := binary.NativeEndian.Uint64(key)
+	if f.lookupErr != nil {
+		return nil, f.lookupErr
+	}
+	if !f.tracked[id] {
+		return nil, telemetry.ErrMapKeyNotFound
+	}
+	return binary.NativeEndian.AppendUint64(nil, f.lost[id]), nil
 }
 func (f *fakeLoader) DeleteMap(_ context.Context, _ string, key []byte) error {
 	f.mu.Lock()
@@ -199,8 +225,31 @@ func TestCollectorOverflowIsCountedAndReported(t *testing.T) {
 	}
 }
 
-// Kernel ring losses are global, so every attached session is told.
-func TestCollectorChargesKernelDropsToSessions(t *testing.T) {
+// The ring is shared, the losses are not: a session that floods it must not
+// make another session's record read as incomplete.
+func TestCollectorChargesKernelDropsToTheSessionThatLostThem(t *testing.T) {
+	f := newFakeLoader()
+	c := startCollector(t, f, 16)
+	ctx := context.Background()
+	_ = c.AttachCgroup(ctx, "a", 1, 0)
+	_ = c.AttachCgroup(ctx, "b", 2, 0)
+
+	f.lose(1, 7)
+	if n := c.TakeLoss(ctx, "a"); n != 7 {
+		t.Fatalf("TakeLoss = %d for the session that lost seven records", n)
+	}
+	f.lose(1, 2)
+	f.lose(2, 1)
+	if a, b := c.TakeLoss(ctx, "a"), c.TakeLoss(ctx, "b"); a != 2 || b != 1 {
+		t.Fatalf("losses = %d and %d, want 2 and 1: only what is new, each its own", a, b)
+	}
+	if st := c.CollectorStats(); st.KernelDrops != 10 {
+		t.Fatalf("KernelDrops = %d, want 10 over every session", st.KernelDrops)
+	}
+}
+
+// When the kernel cannot say who lost the records, everybody may have.
+func TestCollectorChargesKernelDropsToAllWhenItCannotTell(t *testing.T) {
 	f := newFakeLoader()
 	c := startCollector(t, f, 16)
 	ctx := context.Background()
@@ -208,7 +257,7 @@ func TestCollectorChargesKernelDropsToSessions(t *testing.T) {
 	_ = c.AttachCgroup(ctx, "b", 2, 0)
 
 	f.mu.Lock()
-	f.drops = 7
+	f.drops, f.lookupErr = 7, errors.New("refused by test")
 	f.mu.Unlock()
 	deadline := time.Now().Add(2 * time.Second)
 	for c.CollectorStats().KernelDrops < 7 && time.Now().Before(deadline) {
@@ -351,9 +400,8 @@ func TestCollectorTakeLossReportsWhatNoEventCarried(t *testing.T) {
 	_ = c.AttachCgroup(ctx, "a", 1, 0)
 	_ = c.AttachCgroup(ctx, "b", 2, 0)
 
-	f.mu.Lock()
-	f.drops = 7
-	f.mu.Unlock()
+	f.lose(1, 7)
+	f.lose(2, 7)
 	if n := c.TakeLoss(ctx, "a"); n != 7 {
 		t.Fatalf("TakeLoss = %d, want 7", n)
 	}
@@ -371,8 +419,8 @@ func TestCollectorTakeLossReportsWhatNoEventCarried(t *testing.T) {
 	if n := c.TakeLoss(ctx, "unknown"); n != 0 {
 		t.Fatalf("TakeLoss for an unknown session = %d", n)
 	}
-	if st := c.CollectorStats(); st.KernelDrops != 7 {
-		t.Fatalf("KernelDrops = %d, want 7 counted once", st.KernelDrops)
+	if st := c.CollectorStats(); st.KernelDrops != 14 {
+		t.Fatalf("KernelDrops = %d, want 14 counted once", st.KernelDrops)
 	}
 }
 

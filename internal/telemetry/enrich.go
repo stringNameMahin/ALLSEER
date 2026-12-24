@@ -125,6 +125,21 @@ func (p *PathEnricher) Enrich(_ context.Context, e *event.Event) error {
 				return fmt.Errorf("%w: %q: \"..\" after a component that no longer exists is ambiguous", ErrUnresolvable, full)
 			}
 		}
+	}
+	// A process opening its own descriptor again, which is what /dev/stderr and
+	// a shell's <(command) are. The descriptor is often closed by now. That is
+	// no doubt about a name only root can redirect, once the kernel said that
+	// what it opened is no file.
+	if own, ok := ownDescriptor(w.resolved(), e.Process.PID); ok {
+		if opened && !(f.Pseudo && descriptorName(f.Path)) {
+			if err := p.confirm(w.resolved(), f); err != nil {
+				return err
+			}
+		}
+		f.ResolvedPath = own
+		return nil
+	}
+	if len(w.missing) > 0 {
 		if opened && !finalNameIsExact(f.Flags, w, e.Process.PID) {
 			return fmt.Errorf("%w: %q no longer exists; the path changed after the open", ErrUnresolvable, full)
 		}
@@ -235,6 +250,45 @@ func finalNameIsExact(_ int32, w walkResult, pid int32) bool {
 		return !procLinks[w.missing[0]]
 	}
 	return false
+}
+
+// ownDescriptor recognises /proc/<pid>/fd/<n> of the acting process itself and
+// returns it as /proc/self/fd/<n>. Nothing else resolves to a name under
+// /proc/self, so an envelope can grant a process its own descriptors without
+// granting it another process's.
+func ownDescriptor(path string, pid int32) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/proc/"+strconv.Itoa(int(pid))+"/fd/")
+	if !ok || pid <= 0 {
+		return "", false
+	}
+	if _, err := strconv.ParseUint(rest, 10, 31); err != nil {
+		return "", false
+	}
+	return "/proc/self/fd/" + rest, true
+}
+
+// descriptorName reports whether a path the process passed can only mean one of
+// a process's descriptors: every component is one that root alone can replace.
+func descriptorName(path string) bool {
+	switch path {
+	case "/dev/stdin", "/dev/stdout", "/dev/stderr":
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/dev/fd/")
+	if !ok {
+		var pid string
+		if rest, ok = strings.CutPrefix(path, "/proc/"); !ok {
+			return false
+		}
+		if pid, rest, ok = strings.Cut(rest, "/fd/"); !ok {
+			return false
+		}
+		if _, err := strconv.ParseUint(pid, 10, 31); err != nil && pid != "self" {
+			return false
+		}
+	}
+	_, err := strconv.ParseUint(rest, 10, 31)
+	return err == nil
 }
 
 // walkResult is a path resolved as far as the filesystem allows: path exists,

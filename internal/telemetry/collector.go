@@ -82,6 +82,7 @@ type collSession struct {
 	cgroupID uint64
 	seq      uint64
 	pending  uint64 // records lost since the last delivered event
+	kernel   uint64 // the kernel's loss count for the cgroup, already charged
 	detached bool
 }
 
@@ -331,7 +332,7 @@ func (c *LiveCollector) AttachCgroup(ctx context.Context, sessionID string, cgro
 	}
 
 	key := binary.NativeEndian.AppendUint64(nil, cgroupID)
-	if err := c.loader.UpdateMap(ctx, MapTrackedCgroups, key, []byte{1}); err != nil {
+	if err := c.loader.UpdateMap(ctx, MapTrackedCgroups, key, make([]byte, 8)); err != nil {
 		delete(c.sessions, sessionID)
 		delete(c.byCgroup, cgroupID)
 		c.tracker.ForgetSession(sessionID)
@@ -457,8 +458,8 @@ func (c *LiveCollector) run(ctx context.Context, raw <-chan []byte) {
 	}
 }
 
-// pollKernelDrops charges new kernel ring losses to every attached session.
-// The kernel counter is global, so any session may have lost a record.
+// pollKernelDrops charges each attached session the records its own processes
+// lost to a full ring since the last poll.
 func (c *LiveCollector) pollKernelDrops(ctx context.Context) {
 	c.pollMu.Lock()
 	defer c.pollMu.Unlock()
@@ -469,7 +470,41 @@ func (c *LiveCollector) pollKernelDrops(ctx context.Context) {
 	delta := n - c.lastKernel
 	c.lastKernel = n
 	c.kernelDrops.Add(delta)
-	c.chargeAll(delta)
+
+	c.mu.Lock()
+	live := make([]*collSession, 0, len(c.sessions))
+	for _, s := range c.sessions {
+		if !s.detached {
+			live = append(live, s)
+		}
+	}
+	c.mu.Unlock()
+	for _, s := range live {
+		lost, err := c.lostBy(ctx, s.cgroupID)
+		c.mu.Lock()
+		switch {
+		case s.detached:
+		case err != nil:
+			// Which session lost them is unknown, so it may be this one.
+			s.pending += delta
+		case lost > s.kernel:
+			s.pending += lost - s.kernel
+			s.kernel = lost
+		}
+		c.mu.Unlock()
+	}
+}
+
+// lostBy reads how many records a cgroup's processes have lost.
+func (c *LiveCollector) lostBy(ctx context.Context, cgroupID uint64) (uint64, error) {
+	v, err := c.loader.LookupMap(ctx, MapTrackedCgroups, binary.NativeEndian.AppendUint64(nil, cgroupID))
+	if err != nil {
+		return 0, err
+	}
+	if len(v) != 8 {
+		return 0, fmt.Errorf("%w: map %q returned %d bytes", ErrMapValueSize, MapTrackedCgroups, len(v))
+	}
+	return binary.NativeEndian.Uint64(v), nil
 }
 
 // chargeAll charges n lost records to every attached session, for a loss

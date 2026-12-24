@@ -72,6 +72,40 @@ func TestDeferredExecutionFilesAreSurfaced(t *testing.T) {
 	}
 }
 
+// A socket whose service acts outside the session is asked about. Others the
+// envelope does not name are only surfaced, and its own are left alone.
+func TestSocketsThatReachOutsideTheSessionAreAskedAbout(t *testing.T) {
+	r := newRig(t, policy.ModeMonitor, time.Minute)
+	sid := r.start(t, "run the go tests")
+	const ask = "outside-session-service"
+	want := map[string]string{
+		"/run/docker.sock": ask, "/run/user/1000/bus": ask, "/run/user/1000/systemd/private": ask,
+		"/home/dev/.docker/desktop/docker.sock": ask, "/run/user/1000/podman/podman.sock": ask,
+		"/tmp/tmux-1000/default": ask, "/tmp/.X11-unix/X0": ask, "/run/user/1000/vscode-git-1.sock": ask,
+		"/run/user/1000/openssh_agent": ask, "/home/dev/.ssh/agent/s.1": ask, "/home/dev/.gnupg/S.gpg-agent": ask,
+		"/run/user/1000/gnupg/S.gpg-agent": ask, "/run/allseer/allseerd.sock": ask,
+		"/run/dbus/system_bus_socket": "medium-risk-departure", "/run/user/1000/pulse/native": "medium-risk-departure",
+		r.ws + "/test.sock": "within-envelope", "/run/systemd/userdb/io.systemd.DynamicUser": "within-envelope",
+	}
+	for p := range want {
+		r.feed(t, sid, synth.Spec{Type: abi.EvtNetConnect, Net: &synth.Net{Family: synth.AFUnix, SockType: synth.SockStream, Unix: p}})
+	}
+	waitFor(t, "every connect", func() bool { return len(r.audit.all()) == len(want) })
+	for _, d := range r.audit.all() {
+		for p, rule := range want {
+			if strings.Contains(d.Reasoning[0].Detail, `"`+p+`"`) {
+				if d.MatchedRule != rule {
+					t.Errorf("%s matched %s (%s), want %s", p, d.MatchedRule, d.Action, rule)
+				}
+				delete(want, p)
+			}
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("no decision names %v", want)
+	}
+}
+
 // Launching from a home directory is refused with the way out.
 func TestSessionFromTheHomeDirectoryIsRefused(t *testing.T) {
 	r := newRigWith(t, policy.ModeMonitor, time.Minute, func(r *rig, o *Options) { o.Host = homeHost{fakeHost{ppid: 1}, t.TempDir()} })

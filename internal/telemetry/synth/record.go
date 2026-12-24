@@ -231,6 +231,10 @@ type Net struct {
 	SourceAddr netip.Addr
 	DestAddr   netip.Addr
 
+	// Unix is the kernel's own name for the unix socket reached, an absolute
+	// path. Only read under AFUnix.
+	Unix string
+
 	// Ports are in host byte order, because the header declares them __u16 and
 	// not __be16: the probe is the side that converts.
 	SourcePort uint16
@@ -484,6 +488,11 @@ func putNet(raw []byte, n *Net) error {
 	put16(raw, base+abi.OffsetNetPayloadFamily, n.Family)
 	put16(raw, base+abi.OffsetNetPayloadProtocol, n.Protocol)
 	put16(raw, base+abi.OffsetNetPayloadSockType, n.SockType)
+	if n.Family == AFUnix && n.Unix != "" {
+		put32(raw, base+abi.OffsetNetPayloadPathFlags,
+			uint32(abi.AllseerPathInfo|abi.AllseerPathKernel|abi.AllseerDirComplete))
+		copy(raw[base+abi.OffsetNetPayloadPath:base+abi.OffsetNetPayloadPath+abi.UnixPathMax-1], reverseDir(n.Unix))
+	}
 
 	if err := putAddr(raw, base+abi.OffsetNetPayloadSaddr, n.Family, n.SourceAddr, "net.saddr"); err != nil {
 		return err

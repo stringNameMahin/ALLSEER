@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/binary"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"runtime"
@@ -34,6 +35,18 @@ func helperMain(name string, args []string) int {
 			fmt.Fprintf(os.Stderr, "uring-connect %s: res %d err %v\n", args[0], res, err)
 			return 1
 		}
+		return 0
+	case "unix-connect":
+		if len(args) != 1 {
+			fmt.Fprintln(os.Stderr, "usage: unix-connect PATH")
+			return 2
+		}
+		conn, err := net.Dial("unix", args[0])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "unix-connect:", err)
+			return 1
+		}
+		conn.Close()
 		return 0
 	case "read-then-connect":
 		if len(args) != 2 {

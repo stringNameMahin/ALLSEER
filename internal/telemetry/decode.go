@@ -328,6 +328,9 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 		p := rec.Net()
 		e.Capability = kindForConnectFamily(p.Family)
 		e.Network = netPayload(&p, false)
+		if p.Family == afUnix {
+			e.File = unixSocket(&p)
+		}
 
 	case abi.EvtNetBind:
 		p := rec.Net()
@@ -653,19 +656,11 @@ func privPayload(p *abi.PrivPayload) *event.PrivPayload {
 // nothing else, which is exactly the AF_UNIX case. So this reads a captured
 // value rather than deducing one from an absence.
 //
-// # What this does not establish
+// # Which socket
 //
-// Which unix socket. sun_path is 108 bytes, struct allseer_net_payload's daddr
-// is 16, and ABI v2 has no field for a path — decode.go already states the
-// reading side of that as "a socket path is not an address and does not fit in
-// the field". So resolve.Observe produces an empty Target and no envelope can
-// say "may connect to /run/docker.sock" while saying no to the rest.
-//
-// That limit is not introduced here. Under net.connect the target was equally
-// empty, because addressString renders nothing for AF_UNIX and the port is
-// zero, so nothing that was matchable has stopped being matchable. What changes
-// is the kind, the domain and the severity — and those change because they were
-// wrong, not because more is now known.
+// The record's path field names it, and unixSocket turns that into the file
+// payload resolve.Observe reads the target from. A connect that failed before
+// the kernel had an address has none, and its target stays empty.
 //
 // # The consequence worth stating rather than discovering
 //
@@ -822,6 +817,7 @@ func decodeBaseDir(p *abi.FilePayload, out *event.FilePayload) error {
 	}
 	out.PathLate = f&abi.AllseerPathLate != 0
 	out.KernelPath = f&abi.AllseerPathKernel != 0
+	out.Pseudo = f&abi.AllseerPathPseudo != 0
 	if out.Path == "" || strings.HasPrefix(out.Path, "/") {
 		return nil
 	}
@@ -944,6 +940,41 @@ func netPayload(p *abi.NetPayload, withBytes bool) *event.NetworkPayload {
 	}
 	return out
 }
+
+// unixSocket names the socket an AF_UNIX connect reached, or returns nil when
+// the record does not say. The kernel's name for it is used as it stands; the
+// name the process passed is left for the path enricher. An abstract name is no
+// path: it is shown with a leading '@' and matched under abstractRoot.
+func unixSocket(p *abi.NetPayload) *event.FilePayload {
+	f := abi.PathFlag(p.PathFlags)
+	switch {
+	case f&abi.AllseerPathInfo == 0:
+		return nil
+	case f&abi.AllseerPathKernel != 0:
+		name, ok := walkedPath(p.Path[:], p.PathFlags)
+		if !ok {
+			return nil
+		}
+		return &event.FilePayload{Path: name, ResolvedPath: name, KernelPath: true}
+	}
+	name, terminated := abi.CString(p.Path[:])
+	if !terminated || name == "" {
+		return nil
+	}
+	out := &event.FilePayload{Path: name}
+	switch {
+	case !strings.HasPrefix(name, "/") && f&abi.AllseerPathAbstract == 0:
+		// Relative, and nothing recorded to what.
+		out.DirSource, out.DirStatus = "cwd", "unavailable"
+	case f&abi.AllseerPathAbstract != 0:
+		out.ResolvedPath = abstractRoot + strings.TrimPrefix(name[1:], "/")
+	}
+	return out
+}
+
+// abstractRoot is where abstract unix socket names are matched, so that a path
+// pattern can name one. Only root could create a real file there.
+const abstractRoot = "/@abstract/"
 
 // Address family, transport protocol, and socket type values.
 //

@@ -113,6 +113,70 @@ rules:
       verdicts: [outside_envelope, explicitly_denied, grant_exceeded]
     action: block
 
+  # --- Services that act for the caller outside the session -----------------
+
+  - id: outside-session-service
+    description: >
+      Connecting to a service that starts programs for whoever asks, drives the
+      user's desktop or terminals, or uses their keys. What such a service does
+      happens outside the session, where nothing is observed or contained. A
+      container runtime, the user's systemd and session bus, tmux, X11 and the
+      SSH and GPG agents all belong here.
+    priority: 820
+    enabled: true
+    match:
+      verdicts: [outside_envelope, grant_exceeded]
+      capabilities: [ipc.unixsocket]
+      path_patterns:
+        # Container and virtual machine managers.
+        - /run/docker.sock
+        - /run/docker/**
+        - /run/user/*/docker.sock
+        - /**/.docker/run/docker.sock
+        - /**/.docker/desktop/*.sock
+        - /run/containerd/**
+        - /run/user/*/containerd/**
+        - /run/user/*/containerd-rootless/**
+        - /run/podman/**
+        - /run/user/*/podman/**
+        - /run/crio/**
+        - /run/buildkit/**
+        - /run/user/*/buildkit/**
+        - /run/libvirt/**
+        - /run/user/*/libvirt/**
+        - /var/lib/lxd/**
+        - /var/snap/lxd/**
+        - /var/lib/incus/**
+        - /run/incus/**
+        # systemd and D-Bus. The session bus reaches the user's systemd, which
+        # runs any command it is given.
+        - /run/systemd/private
+        - /run/user/*/bus
+        - /run/user/*/systemd/**
+        - /run/user/*/at-spi/**
+        - /run/user/*/dbus-1/**
+        # Terminals and the desktop, which take keystrokes.
+        - /tmp/tmux-*/**
+        - /run/screen/**
+        - /run/user/*/zellij/**
+        - /tmp/.X11-unix/**
+        - /@abstract/tmp/.X11-unix/**
+        - /run/user/*/vscode-*
+        - /tmp/vscode-ipc-*
+        # Agents that use the user's keys without showing them.
+        - /run/user/*/openssh_agent
+        - /run/user/*/ssh-agent.socket
+        - /run/user/*/gcr/**
+        - /run/user/*/keyring/**
+        - /run/user/*/gnupg/**
+        - /**/.gnupg/S.*
+        - /**/.ssh/agent/**
+        - /tmp/ssh-*/**
+        - /**/.1password/*.sock
+        # ALLSEER itself.
+        - /run/allseer/**
+    action: request_approval
+
   # --- Workspace boundary ---------------------------------------------------
 
   - id: workspace-escape-write

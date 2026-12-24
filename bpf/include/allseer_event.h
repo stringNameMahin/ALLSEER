@@ -33,7 +33,7 @@
  * size. It does not catch a layout that stayed the same size and changed
  * meaning: a field retyped, two fields swapped, a bound moved from one array to
  * another. Those records decode without complaint into confident nonsense. */
-#define ALLSEER_ABI_VERSION  8
+#define ALLSEER_ABI_VERSION  9
 
 /* Bounded because the verifier rejects unbounded copies. A longer path is
  * truncated, and the user-space enricher must treat truncation as an
@@ -47,6 +47,9 @@
 /* Room for the directory a relative open is resolved against. Must stay a
  * power of two: the kernel side masks offsets into it with ALLSEER_DIR_MAX - 1. */
 #define ALLSEER_DIR_MAX      512
+/* Room for a unix socket's name. sun_path holds 108 bytes; the kernel's own
+ * name for the same socket is absolute and can be longer. */
+#define ALLSEER_UNIX_PATH_MAX 256
 #define ALLSEER_ARGV_MAX     8
 #define ALLSEER_ARG_LEN      64
 
@@ -207,6 +210,11 @@ enum allseer_priv_field {
  *                    user space trusts it only when the opened inode confirms it
  *   PATH_EXCHANGED   a rename that swapped its two files (RENAME_EXCHANGE), so
  *                    the file at the destination moved to the source's name too
+ *   PATH_ABSTRACT    a unix socket in the abstract namespace. path is its name
+ *                    after a leading '@', and no file has it
+ *   PATH_PSEUDO      what was opened has no name in any filesystem: a pipe or a
+ *                    namespace reached through /proc/<pid>/fd or ns. The kernel
+ *                    calls it "pipe:[N]", so path keeps what the caller passed
  *
  * `dir` is only filled for a relative path. Its components are stored from the
  * directory itself up to the root, each followed by '/': /home/u/proj is
@@ -226,6 +234,8 @@ enum allseer_path_flag {
     ALLSEER_PATH_LATE        = 512,
     ALLSEER_PATH_KERNEL      = 1024,
     ALLSEER_PATH_EXCHANGED   = 2048,
+    ALLSEER_PATH_ABSTRACT    = 4096,
+    ALLSEER_PATH_PSEUDO      = 8192,
 };
 
 /* What a record says about itself, OR'd into `flags` of the event header.
@@ -298,6 +308,11 @@ struct allseer_net_payload {
     __u16 protocol;         /* IPPROTO_TCP, IPPROTO_UDP */
     __u16 sock_type;
     __u16 _pad;
+    __u32 path_flags;       /* enum allseer_path_flag; zero unless AF_UNIX */
+    /* The unix socket connected to. With PATH_KERNEL, the kernel's own name
+     * for it, reversed the way `dir` above is, with DIR_* flags. Without, the
+     * name the process passed. */
+    char  path[ALLSEER_UNIX_PATH_MAX];
 };
 
 struct allseer_exec_payload {

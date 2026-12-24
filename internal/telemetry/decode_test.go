@@ -1653,15 +1653,9 @@ func TestDecodeConnectFamilySelectsCapability(t *testing.T) {
 	}
 }
 
-// The AF_UNIX record still carries no destination, and the decision did not
-// invent one.
-//
-// What changed is the kind, the domain and the severity. What did not change is
-// the evidence: sun_path is 108 bytes against a 16-byte address field, so the
-// record cannot say which socket was reached and resolve.Observe produces an
-// empty target. Asserted so that a later change which appears to constrain a
-// unix socket has to make the evidence real first.
-func TestDecodeUnixConnectCarriesNoDestination(t *testing.T) {
+// A connect the kernel refused before it had an address names no socket, and
+// nothing invents one: the target is empty and no address is claimed.
+func TestDecodeUnixConnectWithoutANameHasNoTarget(t *testing.T) {
 	raw := newRecord(abi.EvtNetConnect)
 	put16(raw, offNetFamily, 1)
 	put16(raw, offNetSockType, 1)
@@ -1693,7 +1687,58 @@ func TestDecodeUnixConnectCarriesNoDestination(t *testing.T) {
 			obs.Kind, obs.Domain, capability.KindIPCUnixSock, capability.DomainIPC)
 	}
 	if obs.Target != "" {
-		t.Errorf("target = %q; the record cannot say which unix socket was reached", obs.Target)
+		t.Errorf("target = %q; this record does not say which unix socket was reached", obs.Target)
+	}
+}
+
+// The socket a connect reached is what an envelope and a rule match on, by the
+// kernel's name for it when there is one.
+func TestDecodeUnixConnectNamesTheSocket(t *testing.T) {
+	const info, kernel = uint32(abi.AllseerPathInfo), uint32(abi.AllseerPathKernel)
+	cases := []struct {
+		name, path      string
+		flags           uint32
+		shown, resolved string
+	}{
+		{"by the kernel", "docker.sock/run/", info | kernel | uint32(abi.AllseerDirComplete), "/run/docker.sock", "/run/docker.sock"},
+		{"by the kernel, cut short", "docker.sock/run/", info | kernel | uint32(abi.AllseerDirTruncated), "", ""},
+		{"by the caller", "/run/docker.sock", info, "/run/docker.sock", ""},
+		{"by the caller, relative", "docker.sock", info, "docker.sock", ""},
+		{"abstract", "@/tmp/.X11-unix/X0", info | uint32(abi.AllseerPathAbstract), "@/tmp/.X11-unix/X0", "/@abstract/tmp/.X11-unix/X0"},
+		{"abstract without a slash", "@bus", info | uint32(abi.AllseerPathAbstract), "@bus", "/@abstract/bus"},
+		{"not captured", "/run/docker.sock", 0, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw := newRecord(abi.EvtNetConnect)
+			put16(raw, offNetFamily, 1)
+			put32(raw, abi.OffsetEventPayload+abi.OffsetNetPayloadPathFlags, c.flags)
+			copy(raw[abi.OffsetEventPayload+abi.OffsetNetPayloadPath:], c.path)
+			e := decode(t, raw)
+			if c.shown == "" {
+				if e.File != nil {
+					t.Fatalf("file = %+v from a record that names no socket", e.File)
+				}
+				return
+			}
+			if e.File == nil || e.File.Path != c.shown || e.File.ResolvedPath != c.resolved {
+				t.Fatalf("file = %+v, want %q resolved to %q", e.File, c.shown, c.resolved)
+			}
+			if obs, err := resolve.Observe(e); err != nil || obs.Target != c.resolved {
+				t.Errorf("target = %q, %v; want %q", obs.Target, err, c.resolved)
+			}
+			if relative := !strings.HasPrefix(c.shown, "/") && c.resolved == ""; relative != (e.File.DirStatus == "unavailable") {
+				t.Errorf("directory status %q for %q", e.File.DirStatus, c.shown)
+			}
+		})
+	}
+	// The field belongs to AF_UNIX. Anything in it otherwise is not a name.
+	raw := newRecord(abi.EvtNetConnect)
+	put16(raw, offNetFamily, 2)
+	put32(raw, abi.OffsetEventPayload+abi.OffsetNetPayloadPathFlags, info)
+	copy(raw[abi.OffsetEventPayload+abi.OffsetNetPayloadPath:], "/run/docker.sock")
+	if e := decode(t, raw); e.File != nil {
+		t.Errorf("an AF_INET connect names the file %+v", e.File)
 	}
 }
 

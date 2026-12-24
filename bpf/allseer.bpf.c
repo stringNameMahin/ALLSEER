@@ -177,6 +177,17 @@ struct {
 	__type(value, struct allseer_open_scratch);
 } openat_scratch SEC(".maps");
 
+/* One slot of a per-CPU buffer for each program that uses it. The kernel never
+ * runs two copies of one program on a CPU at once, but it can preempt one
+ * program and run another there, which would write over a shared slot. */
+enum allseer_slot {
+	ALLSEER_SLOT_OPEN,
+	ALLSEER_SLOT_LINK,
+	ALLSEER_SLOT_RENAME,
+	ALLSEER_SLOT_UNIX,
+	ALLSEER_SLOTS,
+};
+
 /* Per-CPU working space for openat_enter. Not state: each is filled and consumed
  * within one program run, which cannot migrate CPUs, so a per-CPU slot is safe
  * here where it would not be for openat_scratch. */
@@ -189,23 +200,21 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, ALLSEER_SLOTS);
 	__type(key, __u32);
 	__type(value, struct allseer_dir_buf);
 } dir_walk SEC(".maps");
 
-/* Per-CPU target for the kernel's name of a file an openat is opening. Only
- * file_open uses it, and the kernel never runs two copies of one program on a
- * CPU at once, so the slot cannot be shared mid-run. bpf_d_path writes from the
- * end of its buffer and leaves it undefined on failure, which is why it does
- * not write into the scratch entry directly. */
+/* Per-CPU target for a name the kernel gives a file or a socket, one slot per
+ * program. bpf_d_path writes from the end of its buffer and leaves it undefined
+ * on failure, which is why it does not write into the scratch entry directly. */
 struct allseer_kpath_buf {
 	char b[ALLSEER_PATH_MAX];
 };
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, ALLSEER_SLOTS);
 	__type(key, __u32);
 	__type(value, struct allseer_kpath_buf);
 } kpath_buf SEC(".maps");
@@ -398,10 +407,17 @@ const volatile __u64 allseer_ringbuf_force_wakeup = 0;
  * preallocated and the index is a constant inside max_entries. The check is
  * there because the verifier requires it, and returning is the only honest
  * thing to do with a count there is nowhere to put. */
-static __always_inline void count_ringbuf_drop(void)
+static __always_inline void count_ringbuf_drop(allseer_cgroup_id_t cgroup_id)
 {
 	allseer_drop_key_t key = ALLSEER_DROP_KEY_RINGBUF;
 	allseer_drop_count_t *slot;
+	allseer_tracked_t *lost;
+
+	/* The session's own count, which is what its records are missing. An
+	 * entry already removed belonged to a session that has ended. */
+	lost = bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id);
+	if (lost)
+		__sync_fetch_and_add(lost, 1);
 
 	slot = bpf_map_lookup_elem(&ringbuf_drops, &key);
 	if (!slot)
@@ -508,18 +524,9 @@ int proc_exec(struct trace_event_raw_sched_process_exec *ctx)
 
 	/* The filter, and the first thing this probe does.
 	 *
-	 * Presence in the map is the entire test, because that is the entire
-	 * contract: allseer_maps.h declares the value as `allseer_tracked_t` and
-	 * says of it that "presence in the map is the entire signal: a lookup that
-	 * returns non-NULL means this cgroup is governed". So the returned pointer
-	 * is tested against NULL and never dereferenced. Reading the byte it
-	 * points at and treating a zero as untracked would invent a second, unstated
-	 * meaning for a value user space has never been told to set — and would
-	 * turn a memset in a future loader into a silent, total loss of telemetry.
-	 * The header says the byte is one byte only "so that adding a field is a
-	 * visible ABI change on both sides instead of a silent reinterpretation of
-	 * padding"; giving the existing byte a meaning here would be exactly that
-	 * silent reinterpretation.
+	 * Presence in the map is the entire test. The value is this cgroup's loss
+	 * count, starts at zero, and says nothing about whether it is governed, so
+	 * the returned pointer is tested against NULL and not dereferenced here.
 	 *
 	 * The key type is the typedef rather than a bare __u64, so the width the
 	 * map was declared with and the width looked up in it are the same token.
@@ -565,7 +572,7 @@ int proc_exec(struct trace_event_raw_sched_process_exec *ctx)
 	 * about. Counting is all this branch can do and all it does. */
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(cgroup_id);
 		return 0;
 	}
 
@@ -744,7 +751,7 @@ int proc_exit(struct trace_event_raw_sched_process_exit *ctx)
 	 * make visible. */
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(cgroup_id);
 		return 0;
 	}
 
@@ -899,18 +906,19 @@ int proc_exit(struct trace_event_raw_sched_process_exit *ctx)
  * relative to a chroot. Bounded by ALLSEER_DIR_DEPTH steps and max bytes, which
  * is a constant of at most ALLSEER_PATH_MAX; running out of either is
  * DIR_TRUNCATED, never a shorter path. */
-static __always_inline __u32 walk_path(struct dentry *dentry, struct vfsmount *vfsmnt, char *out, const __u32 max)
+static __always_inline __u32 walk_path(struct dentry *dentry, struct vfsmount *vfsmnt, char *out, const __u32 max,
+				      const __u32 slot)
 {
 	struct allseer_dir_buf *buf;
 	struct dentry *mnt_root, *parent;
 	struct mount *mnt, *parent_mnt;
 	const unsigned char *name;
-	__u32 zero = 0, off = 0, flags = 0;
+	__u32 key = slot, off = 0, flags = 0;
 	int done = 0;
 	long n;
 	int i;
 
-	buf = bpf_map_lookup_elem(&dir_walk, &zero);
+	buf = bpf_map_lookup_elem(&dir_walk, &key);
 	if (!buf || !dentry || !vfsmnt)
 		return ALLSEER_DIR_UNAVAILABLE;
 
@@ -979,7 +987,7 @@ static __always_inline __u32 capture_base_dir(struct task_struct *task, __s32 df
 
 	if (dfd == ALLSEER_AT_FDCWD) {
 		BPF_CORE_READ_INTO(&p, task, fs, pwd);
-		return ALLSEER_DIR_CWD | walk_path(p.dentry, p.mnt, out, ALLSEER_DIR_MAX);
+		return ALLSEER_DIR_CWD | walk_path(p.dentry, p.mnt, out, ALLSEER_DIR_MAX, ALLSEER_SLOT_OPEN);
 	}
 
 	files = BPF_CORE_READ(task, files);
@@ -992,7 +1000,7 @@ static __always_inline __u32 capture_base_dir(struct task_struct *task, __s32 df
 	if (!f)
 		return ALLSEER_DIR_FD | ALLSEER_DIR_UNAVAILABLE;
 	BPF_CORE_READ_INTO(&p, f, f_path);
-	return ALLSEER_DIR_FD | walk_path(p.dentry, p.mnt, out, ALLSEER_DIR_MAX);
+	return ALLSEER_DIR_FD | walk_path(p.dentry, p.mnt, out, ALLSEER_DIR_MAX, ALLSEER_SLOT_OPEN);
 }
 
 /* capture_fd_identity records the inode and superblock device of the file a
@@ -1247,7 +1255,7 @@ int BPF_PROG(openat_exit, int dfd, const char *filename, struct open_how *how, l
 	 * true on every path rather than on the happy one. */
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(s->proc.cgroup_id);
 		bpf_map_delete_elem(&openat_scratch, &key);
 		return 0;
 	}
@@ -1342,17 +1350,23 @@ int BPF_PROG(openat_exit, int dfd, const char *filename, struct open_how *how, l
 static __always_inline void name_the_open(struct file *file, struct allseer_open_scratch *s)
 {
 	struct allseer_kpath_buf *buf;
-	__u32 zero = 0;
+	__u32 slot = ALLSEER_SLOT_OPEN;
 	long n;
 
 	if (s->path_flags & ALLSEER_PATH_KERNEL)
 		return;
-	buf = bpf_map_lookup_elem(&kpath_buf, &zero);
+	buf = bpf_map_lookup_elem(&kpath_buf, &slot);
 	if (!buf)
 		return;
 	n = bpf_d_path((struct path *)&file->f_path, buf->b, sizeof(buf->b));
 	if (n <= 0 || n > ALLSEER_PATH_MAX)
 		return;
+	/* A pipe or a namespace file is "pipe:[N]", which no envelope can name.
+	 * What the caller passed says how it was reached. */
+	if (buf->b[0] != '/') {
+		s->path_flags |= ALLSEER_PATH_PSEUDO;
+		return;
+	}
 	bpf_probe_read_kernel(s->path, n, buf->b);
 	s->path_flags &= ~(ALLSEER_PATH_TRUNCATED | ALLSEER_PATH_UNREADABLE | ALLSEER_PATH_LATE);
 	s->path_flags |= ALLSEER_PATH_INFO | ALLSEER_PATH_KERNEL;
@@ -1429,7 +1443,7 @@ int BPF_PROG(file_open, struct file *file)
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(cgroup_id);
 		return 0;
 	}
 
@@ -1639,11 +1653,8 @@ static __always_inline void parse_sockaddr(const void *addr, __s32 addrlen, int 
 		 * without one. AF_UNSPEC arrives here too and is written back as
 		 * itself, which is the zero the field already held.
 		 *
-		 * The socket path an AF_UNIX connect names is deliberately not
-		 * captured. struct allseer_net_payload has no field for it, the
-		 * 108-byte sun_path does not fit in a 16-byte address, and
-		 * decode.go states the reading side of the same fact: "a socket
-		 * path is not an address and does not fit in the field". */
+		 * The socket path an AF_UNIX connect names goes in its own field:
+		 * see capture_unix_name. */
 		*family_out = family;
 		return;
 	}
@@ -1655,6 +1666,38 @@ static __always_inline void capture_peer_address(struct allseer_connect_scratch 
 						 const void *uaddr, __s32 addrlen)
 {
 	parse_sockaddr(uaddr, addrlen, 1, &s->family, &s->dport, s->daddr);
+}
+
+/* capture_unix_name copies the socket name out of the kernel's copy of an
+ * AF_UNIX address, and returns the flags that say what it is. addrlen counts
+ * the two bytes of family. The kernel has not terminated a pathname yet, so the
+ * copy is bounded by addrlen. */
+static __always_inline __u32 capture_unix_name(const void *address, __s32 addrlen, char *out)
+{
+	const char *name = (const char *)address + sizeof(__u16);
+	__u32 len;
+	char first;
+
+	/* An address of family alone names nothing. */
+	if (addrlen <= (__s32)sizeof(__u16))
+		return 0;
+	len = (__u32)addrlen - sizeof(__u16);
+	/* Keeps the compiler from working the length out again from addrlen, which
+	 * the verifier has no bound for. */
+	barrier_var(len);
+	if (len > sizeof(((struct sockaddr_un *)0)->sun_path))
+		return 0;
+	if (bpf_probe_read_kernel(&first, sizeof(first), name))
+		return 0;
+	if (first) {
+		if (bpf_probe_read_kernel_str(out, len + 1, name) < 0)
+			return 0;
+		return ALLSEER_PATH_INFO;
+	}
+	out[0] = '@';
+	if (bpf_probe_read_kernel_str(out + 1, len, name + 1) < 0)
+		return 0;
+	return ALLSEER_PATH_INFO | ALLSEER_PATH_ABSTRACT;
 }
 
 /* sys_enter_connect: a thread is asking to connect a socket to an address.
@@ -1793,7 +1836,7 @@ int connect_exit(struct trace_event_raw_sys_exit *ctx)
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(s->proc.cgroup_id);
 		bpf_map_delete_elem(&connect_scratch, &key);
 		return 0;
 	}
@@ -1827,6 +1870,8 @@ int connect_exit(struct trace_event_raw_sys_exit *ctx)
 	 * socket. */
 	e->payload.net.protocol = s->protocol;
 	e->payload.net.sock_type = s->sock_type;
+	e->payload.net.path_flags = s->path_flags;
+	bpf_probe_read_kernel(&e->payload.net.path, sizeof(e->payload.net.path), s->path);
 
 	bpf_map_delete_elem(&connect_scratch, &key);
 
@@ -1898,6 +1943,8 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 		parse_sockaddr(address, addrlen, 0, &s->family, &s->dport, s->daddr);
 		s->protocol = protocol;
 		s->sock_type = sock_type;
+		if (s->family == ALLSEER_AF_UNIX)
+			s->path_flags = capture_unix_name(address, addrlen, s->path);
 		return 0;
 	}
 
@@ -1911,7 +1958,7 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(cgroup_id);
 		return 0;
 	}
 
@@ -1941,8 +1988,51 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 		       &e->payload.net.dport, e->payload.net.daddr);
 	e->payload.net.protocol = protocol;
 	e->payload.net.sock_type = sock_type;
+	if (e->payload.net.family == ALLSEER_AF_UNIX)
+		e->payload.net.path_flags = capture_unix_name(address, addrlen, e->payload.net.path);
 
 	bpf_ringbuf_submit(e, allseer_submit_flags());
+	return 0;
+}
+
+/* unix_connect: fentry on security_unix_stream_connect.
+ *
+ * It runs once the kernel has found the socket listening at the name a
+ * connect(2) passed, and puts the kernel's own name for that socket into the
+ * connect's scratch entry. The name the process passed can be relative, or a
+ * symlink another thread is about to change; where the socket was bound cannot.
+ * It emits nothing: connect_exit reports the call. An abstract socket has no
+ * dentry and keeps the name it was reached by, which nothing can redirect, and
+ * so does one whose file has since been removed. */
+SEC("fentry/security_unix_stream_connect")
+int BPF_PROG(unix_connect, struct sock *sock, struct sock *other, struct sock *newsk)
+{
+	struct unix_sock *peer = (struct unix_sock *)other;
+	struct allseer_connect_scratch *s;
+	struct allseer_kpath_buf *buf;
+	allseer_syscall_key_t key;
+	struct task_struct *task;
+	struct dentry *dentry;
+	__u32 slot = ALLSEER_SLOT_UNIX, flags;
+
+	key = bpf_get_current_pid_tgid();
+	s = bpf_map_lookup_elem(&connect_scratch, &key);
+	if (!s || s->family != ALLSEER_AF_UNIX)
+		return 0;
+	task = (struct task_struct *)bpf_get_current_task();
+	if (BPF_CORE_READ(task, start_boottime) != s->task_start_time)
+		return 0;
+
+	dentry = BPF_CORE_READ(peer, path.dentry);
+	buf = bpf_map_lookup_elem(&kpath_buf, &slot);
+	if (!dentry || !buf)
+		return 0;
+	flags = walk_path(dentry, BPF_CORE_READ(peer, path.mnt), buf->b, ALLSEER_UNIX_PATH_MAX,
+			  ALLSEER_SLOT_UNIX);
+	if (flags != ALLSEER_DIR_COMPLETE)
+		return 0;
+	bpf_probe_read_kernel(s->path, sizeof(s->path), buf->b);
+	s->path_flags = ALLSEER_PATH_INFO | ALLSEER_PATH_KERNEL | flags;
 	return 0;
 }
 
@@ -1962,6 +2052,7 @@ static __always_inline int report_two_names(enum allseer_event_type type, struct
 	struct task_struct *task;
 	struct vfsmount *mnt;
 	__u64 pid_tgid, uid_gid;
+	const __u32 slot = type == ALLSEER_EVT_FILE_LINK ? ALLSEER_SLOT_LINK : ALLSEER_SLOT_RENAME;
 
 	cgroup_id = bpf_get_current_cgroup_id();
 	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
@@ -1969,7 +2060,7 @@ static __always_inline int report_two_names(enum allseer_event_type type, struct
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(cgroup_id);
 		return 0;
 	}
 
@@ -1998,9 +2089,9 @@ static __always_inline int report_two_names(enum allseer_event_type type, struct
 	e->payload.link.inode = BPF_CORE_READ(old_dentry, d_inode, i_ino);
 	e->payload.link.device = BPF_CORE_READ(old_dentry, d_inode, i_sb, s_dev);
 	e->payload.link.src_flags = src_flags |
-		walk_path(old_dentry, mnt, e->payload.link.src, ALLSEER_PATH_MAX);
+		walk_path(old_dentry, mnt, e->payload.link.src, ALLSEER_PATH_MAX, slot);
 	e->payload.link.dst_flags =
-		walk_path(new_dentry, mnt, e->payload.link.dst, ALLSEER_PATH_MAX);
+		walk_path(new_dentry, mnt, e->payload.link.dst, ALLSEER_PATH_MAX, slot);
 
 	bpf_ringbuf_submit(e, allseer_submit_flags());
 	return 0;
@@ -2474,7 +2565,7 @@ static __always_inline int priv_exit(struct trace_event_raw_sys_exit *ctx, __u32
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
-		count_ringbuf_drop();
+		count_ringbuf_drop(s->proc.cgroup_id);
 		bpf_map_delete_elem(&priv_scratch, &key);
 		return 0;
 	}

@@ -106,14 +106,16 @@ type Loader interface {
 	// costing a userspace round trip per event.
 	UpdateMap(ctx context.Context, mapName string, key, value []byte) error
 
+	// LookupMap returns the value a BPF map holds for a key, or
+	// ErrMapKeyNotFound.
+	LookupMap(ctx context.Context, mapName string, key []byte) ([]byte, error)
+
 	// DeleteMap removes a key from a BPF map.
 	//
 	// The other half of UpdateMap, and the only way to say "stop watching this
-	// cgroup". The filter map's contract is that presence is the entire signal
-	// — bpf/allseer.bpf.c tests the lookup for NULL and never dereferences what
-	// it returns — so a session that ends cannot be un-watched by writing a
-	// zero value over its entry. There is nothing a value could say. The key
-	// has to go.
+	// cgroup". The filter map's contract is that presence is what governs a
+	// cgroup and the value only counts its lost records, so a session that ends
+	// cannot be un-watched by writing over its entry. The key has to go.
 	//
 	// The alternative to having this at all would be for the collector to keep
 	// tracking a dead session in the kernel and discard its events in user

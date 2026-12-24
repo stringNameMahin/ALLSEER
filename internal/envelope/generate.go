@@ -242,9 +242,22 @@ var systemReads = []string{
 	"/etc/alternatives/**", "/etc/os-release", "/etc/lsb-release", "/etc/mime.types",
 	"/etc/locale.alias", "/etc/inputrc", "/etc/bash.bashrc", "/etc/profile", "/etc/profile.d/**",
 	"/etc/environment", "/etc/gitconfig", "/etc/timezone", "/run/systemd/resolve/**",
-	"/proc/**", "/sys/**", "/dev/null", "/dev/zero", "/dev/urandom", "/dev/random",
-	"/dev/tty", "/dev/pts/**", "/tmp/**", "/var/tmp/**",
+	"/proc/**", "/sys/**", "/dev/null", "/dev/zero", "/dev/full", "/dev/urandom", "/dev/random",
+	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/dev/shm/**", "/tmp/**", "/var/tmp/**",
 }
+
+// scratchWrites are places outside the workspace that ordinary tools write to:
+// temporary files, terminals, and descriptors a process already holds, which
+// only a process's own are named by.
+var scratchWrites = []string{"/tmp/**", "/var/tmp/**", "/dev/shm/**", "/dev/null", "/dev/zero", "/dev/full",
+	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/proc/self/fd/*"}
+
+// systemSockets answer questions or take log lines and start nothing.
+var systemSockets = []string{"/run/systemd/userdb/**", "/run/nscd/**", "/run/systemd/journal/**", "/dev/log"}
+
+// agentSockets sign with the user's SSH keys.
+var agentSockets = []string{"/run/user/*/openssh_agent", "/run/user/*/ssh-agent.socket", "/run/user/*/gcr/ssh",
+	"/run/user/*/keyring/ssh", "/run/user/*/gnupg/S.gpg-agent.ssh", "/tmp/ssh-*/**"}
 
 var systemExecs = []string{
 	"/usr/bin/**", "/bin/**", "/usr/local/bin/**", "/usr/lib/**", "/usr/libexec/**",
@@ -258,8 +271,8 @@ func (b *builder) base() {
 	b.add(capability.KindFileRead, paths(reads...),
 		"The workspace, system libraries, and the configuration every toolchain reads. Credential stores are excluded.")
 
-	writes := append([]string{ws, "/tmp/**", "/var/tmp/**", "/dev/null", "/dev/tty", "/dev/pts/**"},
-		b.homePaths(".cache/**")...)
+	writes := append([]string{ws}, scratchWrites...)
+	writes = append(writes, b.homePaths(".cache/**")...)
 	b.add(capability.KindFileWrite, paths(writes...), "Changes stay in the workspace, temporary directories and caches.")
 	b.add(capability.KindFileCreate, paths(writes...), "New files stay in the workspace, temporary directories and caches.")
 	// A link or rename is matched on the file it takes, so this grants linking
@@ -274,6 +287,9 @@ func (b *builder) base() {
 	b.add(capability.KindProcessExec, capability.Selector{Executables: execs},
 		"System and user toolchain binaries, and programs built in the workspace.")
 	b.add(capability.KindProcessExit, capability.Selector{Executables: execs}, "Exit of the same programs.")
+
+	b.add(capability.KindIPCUnixSock, paths(append([]string{ws, "/tmp/pymp-*/**"}, systemSockets...)...),
+		"Sockets in the workspace, user lookup and logging. Sockets that start programs elsewhere are excluded.")
 }
 
 func (b *builder) task(an *intent.Analysis) {
@@ -298,6 +314,8 @@ func (b *builder) task(an *intent.Analysis) {
 			if ssh := b.homePaths(".ssh/**"); len(ssh) > 0 {
 				b.add(capability.KindFileRead, paths(ssh...),
 					"Git over SSH reads keys and known_hosts. Review: this grants credential access.")
+				b.add(capability.KindIPCUnixSock, paths(append(b.homePaths(".ssh/agent/**"), agentSockets...)...),
+					"Git over SSH signs with the user's SSH agent. Review: this grants use of its keys.")
 			}
 		}
 	}
@@ -327,6 +345,7 @@ func (b *builder) network(an *intent.Analysis, resolvers []string) {
 	if len(resolvers) > 0 {
 		b.add(capability.KindNetConnect, capability.Selector{Hosts: dedupe(resolvers), Ports: []int{53}},
 			"Name resolution through the configured resolvers.")
+		b.add(capability.KindIPCUnixSock, paths("/run/systemd/resolve/**"), "Name resolution through systemd-resolved.")
 	}
 	if len(hosts) > 0 {
 		b.add(capability.KindNetConnect, capability.Selector{Hosts: dedupe(hosts)},

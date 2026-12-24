@@ -218,6 +218,10 @@ type FilePayload struct {
 	// no racing thread that could have rewritten it and nothing left to walk.
 	KernelPath bool `json:"kernel_path,omitempty"`
 
+	// Pseudo means what was opened has no name in any filesystem: a pipe or a
+	// namespace reached through /proc. Path is what the caller passed.
+	Pseudo bool `json:"pseudo,omitempty"`
+
 	// PathLate means the probe could not read Path at syscall entry and read
 	// it at exit instead, together with Dir. Another thread may have changed
 	// the buffer in between, so for a successful open it is trusted only when
