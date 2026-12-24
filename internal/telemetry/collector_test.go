@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -519,5 +520,127 @@ func TestCollectorCountsALostDestination(t *testing.T) {
 	}
 	if n := c.TakeLoss(ctx, "s"); n != 1 {
 		t.Fatalf("loss = %d after the destination found no room, want 1", n)
+	}
+}
+
+// slowFirst makes every fourth event slow to enrich and counts how many are
+// enriched at once.
+type slowFirst struct {
+	mu       sync.Mutex
+	now, max int
+}
+
+func (*slowFirst) Name() string { return "slow" }
+func (s *slowFirst) Enrich(_ context.Context, e *event.Event) error {
+	s.mu.Lock()
+	s.now++
+	s.max = max(s.max, s.now)
+	s.mu.Unlock()
+	if strings.HasSuffix(e.File.Path, "0") || strings.HasSuffix(e.File.Path, "4") {
+		time.Sleep(2 * time.Millisecond)
+	}
+	e.File.ResolvedPath = e.File.Path
+	s.mu.Lock()
+	s.now--
+	s.mu.Unlock()
+	return nil
+}
+
+// Records are looked up side by side and still delivered in the order the
+// kernel wrote them, with nothing missing when the stream ends.
+func TestCollectorKeepsTheOrderOfRecordsItLooksUpTogether(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 4 {
+		t.Skip("one worker on this machine")
+	}
+	f, slow := newFakeLoader(), &slowFirst{}
+	c, err := telemetry.NewLiveCollector(telemetry.Config{EventChannelSize: 1000},
+		telemetry.CollectorOptions{Loader: f, Enrichers: []telemetry.Enricher{slow}, DropPoll: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AttachCgroup(context.Background(), "s-a", 7001, 100); err != nil {
+		t.Fatal(err)
+	}
+	const n = 400
+	var recs [][]byte
+	for i := range n {
+		rec, err := synth.Record(open(100, 1, 7001, fmt.Sprintf("/p/%d", i)), uint64(i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, rec)
+	}
+	go func() {
+		for _, rec := range recs {
+			f.raw <- rec
+		}
+		_ = f.Close()
+	}()
+	i := 0
+	for e := range c.Events() {
+		if want := fmt.Sprintf("/p/%d", i); e.File.Path != want || e.File.ResolvedPath != want || e.Sequence != uint64(i+1) || e.Dropped != 0 {
+			t.Fatalf("event %d is %s (%s) with sequence %d and %d dropped", i, e.File.Path, e.File.ResolvedPath, e.Sequence, e.Dropped)
+		}
+		i++
+	}
+	if i != n {
+		t.Errorf("%d events delivered, want %d", i, n)
+	}
+	if slow.max < 2 {
+		t.Error("records were looked up one at a time")
+	}
+}
+
+// blocked says which process it is asked about, and does not answer until it
+// is released.
+type blocked struct {
+	asked chan int32
+	until chan struct{}
+}
+
+func (blocked) Name() string { return "blocked" }
+func (b blocked) Enrich(_ context.Context, e *event.Event) error {
+	b.asked <- e.Process.PID
+	<-b.until
+	return nil
+}
+
+// A lookup that hangs does not keep the collector from closing, and a process
+// nobody asked to watch is not looked up at all.
+func TestCollectorClosesWhileALookupHangs(t *testing.T) {
+	f, b := newFakeLoader(), blocked{make(chan int32, 8), make(chan struct{})}
+	defer close(b.until)
+	c, err := telemetry.NewLiveCollector(telemetry.Config{EventChannelSize: 10},
+		telemetry.CollectorOptions{Loader: f, Enrichers: []telemetry.Enricher{b}, DropPoll: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AttachCgroup(context.Background(), "s-a", 7001, 100); err != nil {
+		t.Fatal(err)
+	}
+	f.push(t, open(55, 1, 9999, "/not/ours"))
+	f.push(t, open(100, 1, 7001, "/p"))
+	if pid := <-b.asked; pid != 100 {
+		t.Errorf("process %d was looked up, and only 100 is in a session", pid)
+	}
+	time.Sleep(50 * time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waits for a lookup that never finishes")
+	}
+	if _, ok := <-c.Events(); ok {
+		t.Error("an event was delivered without its lookup")
 	}
 }

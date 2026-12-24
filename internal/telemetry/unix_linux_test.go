@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -126,6 +127,51 @@ func TestRuntimeOwnPipeIsNamedByItsDescriptor(t *testing.T) {
 		}
 		r.Close()
 		w.Close()
+	}
+}
+
+// Several agents starting together produce this many records in a few tens of
+// milliseconds, so the default buffer has to hold them while nobody reads.
+func TestRuntimeDefaultBufferHoldsAStartupSpike(t *testing.T) {
+	const spike, threads = 25_000, 4
+	requireRoot(t)
+	obj := objectOrSkip(t)
+	l := NewLoader(Config{ObjectPath: obj, RingBufferSize: DefaultRingBufferSize}, nil)
+	t.Cleanup(func() { _ = l.Close() })
+	if err := l.Load(t.Context(), obj); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{ProgOpenatEnter, ProgOpenatExit} {
+		if err := l.Attach(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trackThisCgroup(t, l)
+	var done sync.WaitGroup
+	for range threads {
+		done.Go(func() {
+			for range spike / threads {
+				rawOpenat("/nonexistent-allseer", syscall.O_RDONLY, 0)
+			}
+		})
+	}
+	done.Wait()
+	if lost, err := l.ReadCounter(t.Context(), MapRingbufDrops); err != nil || lost != 0 {
+		t.Errorf("lost %d of %d records, %v", lost, spike, err)
+	}
+	records, err := l.RingBuffer(t.Context(), MapEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	collectUntil(t, records, 10*time.Second, func(d decoded) bool {
+		if d.event.File != nil && d.event.File.Path == "/nonexistent-allseer" {
+			n++
+		}
+		return n == spike
+	})
+	if n != spike {
+		t.Errorf("read %d of %d records", n, spike)
 	}
 }
 

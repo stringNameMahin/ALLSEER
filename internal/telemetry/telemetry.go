@@ -187,6 +187,8 @@ type Enricher interface {
 	// resolve a path is not the same as the path being safe. An enricher that
 	// returns an error must leave the event as it found it, so a partially
 	// filled record never reaches validation looking complete.
+	//
+	// It is called for several events at once, and not in their order.
 	Enrich(ctx context.Context, e *event.Event) error
 
 	// Name identifies the enricher for metrics and configuration.
@@ -234,6 +236,13 @@ type DNSCorrelator interface {
 	// Lookup returns the hostname an IP was resolved from.
 	Lookup(addr string) (hostname string, ok bool)
 }
+
+// DefaultRingBufferSize is the kernel buffer the records wait in, all of it
+// locked memory. It holds about 30,000 records. Several agents starting together
+// were measured at 8,700 in 16 ms, so this covers a pause of some 50 ms in
+// reading them; a quarter of it did not cover one of 15 ms, and a session that
+// loses a record is stopped.
+const DefaultRingBufferSize = 64 << 20
 
 // Config configures the collector.
 type Config struct {

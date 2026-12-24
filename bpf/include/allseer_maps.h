@@ -45,18 +45,18 @@
 /* Capacity of the `events` ring buffer, in bytes. Must be a power of two and a
  * multiple of the page size; the kernel rejects the map at creation otherwise.
  *
- * 4 MiB holds roughly 4,900 records at the current 856-byte size. That is a
- * burst tolerance, not a queue depth: the reader is expected to keep up, and
- * the buffer only has to cover the moments it does not. It is the compiled-in
- * default and the loader is expected to override it from
- * telemetry.Config.RingBufferSize before load, which is the only point at which
- * a ring buffer can be resized.
+ * This is a burst tolerance, not a queue depth: the reader is expected to keep
+ * up, and the buffer only has to cover the moments it does not. It is the
+ * compiled-in default; the loader overrides it from
+ * telemetry.Config.RingBufferSize before load, the only point at which a ring
+ * buffer can be resized. telemetry.DefaultRingBufferSize says how the size was
+ * chosen, and the two are kept the same.
  *
  * Sizing this is a real tradeoff and not a free one — the memory is locked, and
  * a larger buffer converts dropped records into latency rather than removing
  * the loss. Records lost here are the hole pkg/event.Event.Dropped reports, and
  * telemetry.Config.FailClosedOnDrop is what an operator does about it. */
-#define ALLSEER_RINGBUF_BYTES  (1 << 24)
+#define ALLSEER_RINGBUF_BYTES  (1 << 26)
 
 /* Capacity of `tracked_cgroups`. One entry per governed cgroup, and sessions
  * are counted in the low tens, so this is deliberately generous: the failure

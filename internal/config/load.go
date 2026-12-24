@@ -35,7 +35,7 @@ func Defaults() *Config {
 		},
 		Telemetry: telemetry.Config{
 			ObjectPath:       "/usr/lib/allseer/allseer.bpf.o",
-			RingBufferSize:   16 << 20,
+			RingBufferSize:   telemetry.DefaultRingBufferSize,
 			EventChannelSize: 65536,
 			FailClosedOnDrop: true,
 		},

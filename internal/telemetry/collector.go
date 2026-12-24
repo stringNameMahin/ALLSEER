@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,11 +89,12 @@ type collSession struct {
 
 // LiveCollector implements Collector over a Loader.
 //
-// One goroutine drains the ring buffer, decodes, attributes by cgroup,
-// tracks ancestry, enriches, resolves the observation, and delivers. It never
-// blocks on the consumer: a full output channel drops the event and charges
-// the loss to its session, and the next delivered event of that session
-// carries the count in Event.Dropped.
+// A few goroutines decode and enrich records as the ring buffer yields them.
+// One then takes them in their original order, attributes them by cgroup,
+// tracks ancestry, resolves the observation, and delivers. It never blocks on
+// the consumer: a full output channel drops the event and charges the loss to
+// its session, and the next delivered event of that session carries the count
+// in Event.Dropped.
 type LiveCollector struct {
 	cfg       Config
 	loader    Loader
@@ -221,7 +223,12 @@ func (c *LiveCollector) Start(ctx context.Context) error {
 	c.cancel = cancel
 	c.started = true
 	c.startedAt = c.now()
-	go c.run(runCtx, raw)
+	ahead, work := make(chan *prepared, maxPrepared), make(chan *prepared, maxPrepared)
+	go feed(runCtx, raw, ahead, work)
+	for range min(max(runtime.GOMAXPROCS(0)/2, 1), maxWorkers) {
+		go c.prepareAll(runCtx, work)
+	}
+	go c.run(runCtx, ahead)
 	return nil
 }
 
@@ -435,8 +442,78 @@ func (c *LiveCollector) CollectorStats() CollectorStats {
 	}
 }
 
-// run is the single drain goroutine.
-func (c *LiveCollector) run(ctx context.Context, raw <-chan []byte) {
+// Decoding a record and looking up its paths is most of the work, and needs no
+// other record. A few goroutines do it, so that several agents starting at once
+// do not fill the kernel's buffer, and run puts the results back in order.
+const (
+	maxWorkers = 8
+	// maxPrepared bounds the records between the kernel's buffer and run.
+	maxPrepared = 1024
+)
+
+// prepared is a record on its way to run. ready closes once ev or err is set.
+type prepared struct {
+	rec   []byte
+	ev    *event.Event
+	err   error
+	ready chan struct{}
+}
+
+// feed gives every record its place in line before a worker has it.
+func feed(ctx context.Context, raw <-chan []byte, ahead, work chan<- *prepared) {
+	defer close(ahead)
+	defer close(work)
+	for {
+		var p *prepared
+		select {
+		case <-ctx.Done():
+			return
+		case rec, ok := <-raw:
+			if !ok {
+				return
+			}
+			p = &prepared{rec: rec, ready: make(chan struct{})}
+		}
+		for _, to := range []chan<- *prepared{ahead, work} {
+			select {
+			case to <- p:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+func (c *LiveCollector) prepareAll(ctx context.Context, work <-chan *prepared) {
+	for p := range work {
+		if ctx.Err() != nil {
+			return
+		}
+		c.prepare(ctx, p)
+	}
+}
+
+// prepare decodes a record and fills in what the host has to say about it.
+func (c *LiveCollector) prepare(ctx context.Context, p *prepared) {
+	defer close(p.ready)
+	if p.ev, p.err = c.decoder.Decode(p.rec); p.err != nil {
+		return
+	}
+	c.mu.Lock()
+	known := c.byCgroup[p.ev.Process.CgroupID] != nil
+	c.mu.Unlock()
+	if !known {
+		return
+	}
+	for _, en := range c.enrichers {
+		if err := en.Enrich(ctx, p.ev); err != nil {
+			c.enrichErrs.Add(1)
+		}
+	}
+}
+
+// run delivers the records in the order the kernel wrote them.
+func (c *LiveCollector) run(ctx context.Context, ahead <-chan *prepared) {
 	defer close(c.done)
 	defer close(c.out)
 
@@ -449,11 +526,16 @@ func (c *LiveCollector) run(ctx context.Context, raw <-chan []byte) {
 			return
 		case <-tick.C:
 			c.pollKernelDrops(ctx)
-		case rec, ok := <-raw:
+		case p, ok := <-ahead:
 			if !ok {
 				return
 			}
-			c.handle(ctx, rec)
+			select {
+			case <-p.ready:
+			case <-ctx.Done():
+				return
+			}
+			c.handle(p.ev, p.err)
 		}
 	}
 }
@@ -535,8 +617,7 @@ func (c *LiveCollector) TakeLoss(ctx context.Context, sessionID string) uint64 {
 	return n
 }
 
-func (c *LiveCollector) handle(ctx context.Context, rec []byte) {
-	ev, err := c.decoder.Decode(rec)
+func (c *LiveCollector) handle(ev *event.Event, err error) {
 	if err != nil {
 		// The record names no session once it cannot be decoded.
 		c.decodeErrs.Add(1)
@@ -564,11 +645,6 @@ func (c *LiveCollector) handle(ctx context.Context, rec []byte) {
 		p.Executable = c.tracker.Executable(p.PID, p.StartTime)
 	}
 
-	for _, en := range c.enrichers {
-		if err := en.Enrich(ctx, ev); err != nil {
-			c.enrichErrs.Add(1)
-		}
-	}
 	if ev.Capability == capability.KindProcessExec && p.Executable != "" {
 		c.tracker.SetExecutable(p.PID, p.StartTime, p.Executable)
 	}

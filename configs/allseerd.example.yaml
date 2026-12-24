@@ -35,9 +35,11 @@ daemon:
 
 telemetry:
   object_path: /usr/lib/allseer/allseer.bpf.o
-  # Must be a power-of-two multiple of the page size. Larger buffers tolerate
-  # consumer stalls at the cost of locked memory.
-  ring_buffer_size: 16777216
+  # Memory the kernel keeps locked for records waiting to be read: 64 MiB, which
+  # covers several agents starting at the same time. A session that loses a
+  # record is stopped, so make this smaller only where one agent runs at a time.
+  # Must be a power-of-two multiple of the page size.
+  ring_buffer_size: 67108864
   event_channel_size: 65536
   # Empty means attach everything. Narrowing this is the main lever for reducing
   # overhead, paid for in blind spots. File opens (openat or file_open) and
