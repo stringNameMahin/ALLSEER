@@ -175,9 +175,11 @@ func TestSummariesCoverEveryKindOfOperation(t *testing.T) {
 	}
 	for _, tc := range []struct{ detail, says, after string }{
 		{`fs.write on "/a b"`, `opened for writing "/a b".`, "check that file"},
-		{`fs.create on "/a"`, `opened for writing "/a".`, "check that file"},
+		{`fs.create on "/a"`, `created or opened for writing "/a".`, "check that file"},
 		{`fs.rename on "/a"`, `moved "/a".`, "check that file"},
-		{`fs.delete on "/a"`, `used fs.delete on "/a".`, "does not undo it"},
+		{`fs.delete on "/a"`, `deleted "/a".`, "from a backup or version control"},
+		{`fs.chmod on "/a"`, `changed the permissions of "/a".`, "who can read, change or run"},
+		{`fs.mount on "/a"`, `used fs.mount on "/a".`, "does not undo it"},
 		{`process.exec on "/bin/x"`, `started "/bin/x".`, "does not undo it"},
 		{`ipc.unixsocket on "/run/x"`, `connected to the local service "/run/x".`, "may have been sent"},
 		{`process.ptrace on "/usr/bin/zsh"`, `reached into the running program "/usr/bin/zsh".`, "close and restart it"},

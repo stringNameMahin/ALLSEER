@@ -206,6 +206,10 @@ type FilePayload struct {
 	// or a link: the name the file at Path came from.
 	MovedFrom string `json:"moved_from,omitempty"`
 
+	// LinkTarget is set on the event that reports a new symbolic link: what it
+	// was given to point at, which may be relative and need not exist.
+	LinkTarget string `json:"link_target,omitempty"`
+
 	// BytesTransferred supports volume-based signals such as bulk exfiltration.
 	BytesTransferred int64 `json:"bytes_transferred,omitempty"`
 

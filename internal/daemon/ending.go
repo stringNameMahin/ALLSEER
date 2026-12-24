@@ -109,7 +109,9 @@ func (d *Daemon) pumpDrains(ctx context.Context, cut bool) {
 	}
 	now := time.Now()
 	for sid, dr := range d.draining {
-		if dr.mark == 0 && now.Sub(dr.last) >= d.settle {
+		// While telemetry is behind, its last events can be in none of the
+		// queues that can be counted.
+		if dr.mark == 0 && now.Sub(dr.last) >= d.settle && !d.tel.CollectorStats().Backlogged {
 			dr.mark = d.handled + uint64(len(d.tel.Events()))
 			if dr.mark == 0 {
 				dr.mark = 1

@@ -185,6 +185,11 @@ enum allseer_slot {
 	ALLSEER_SLOT_LINK,
 	ALLSEER_SLOT_RENAME,
 	ALLSEER_SLOT_UNIX,
+	ALLSEER_SLOT_UNLINK,
+	ALLSEER_SLOT_RMDIR,
+	ALLSEER_SLOT_CHMOD,
+	ALLSEER_SLOT_TRUNCATE,
+	ALLSEER_SLOT_SYMLINK,
 	ALLSEER_SLOTS,
 };
 
@@ -218,6 +223,15 @@ struct {
 	__type(key, __u32);
 	__type(value, struct allseer_kpath_buf);
 } kpath_buf SEC(".maps");
+
+/* Per-CPU space for a record that is submitted at less than its full size, which
+ * has to be complete before the ring takes a copy. One slot per program. */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, ALLSEER_SLOTS);
+	__type(key, __u32);
+	__type(value, struct allseer_event);
+} record_staging SEC(".maps");
 
 /* The half-built connect events, held between one thread's sys_enter_connect
  * and its sys_exit_connect.
@@ -909,9 +923,10 @@ int proc_exit(struct trace_event_raw_sched_process_exit *ctx)
  * own parent). The result is the path in the caller's mount namespace, not
  * relative to a chroot. Bounded by ALLSEER_DIR_DEPTH steps and max bytes, which
  * is a constant of at most ALLSEER_PATH_MAX; running out of either is
- * DIR_TRUNCATED, never a shorter path. */
-static __always_inline __u32 walk_path(struct dentry *dentry, struct vfsmount *vfsmnt, char *out, const __u32 max,
-				      const __u32 slot)
+ * DIR_TRUNCATED, never a shorter path. With len, it also stores how many bytes
+ * of out it wrote, the NUL included. */
+static __always_inline __u32 walk_path_len(struct dentry *dentry, struct vfsmount *vfsmnt, char *out,
+					   const __u32 max, const __u32 slot, long *len)
 {
 	struct allseer_dir_buf *buf;
 	struct dentry *mnt_root, *parent;
@@ -972,8 +987,16 @@ static __always_inline __u32 walk_path(struct dentry *dentry, struct vfsmount *v
 		flags |= ALLSEER_DIR_TRUNCATED;
 
 	buf->b[off & (ALLSEER_PATH_MAX - 1)] = 0;
-	bpf_probe_read_kernel_str(out, max, buf->b);
+	n = bpf_probe_read_kernel_str(out, max, buf->b);
+	if (len)
+		*len = n;
 	return flags;
+}
+
+static __always_inline __u32 walk_path(struct dentry *dentry, struct vfsmount *vfsmnt, char *out, const __u32 max,
+				      const __u32 slot)
+{
+	return walk_path_len(dentry, vfsmnt, out, max, slot, NULL);
 }
 
 /* capture_base_dir records the directory a relative openat name is resolved
@@ -2064,6 +2087,30 @@ int BPF_PROG(unix_connect, struct sock *sock, struct sock *other, struct sock *n
 	return 0;
 }
 
+/* begin_record fills everything before the payload, for a hook that runs before
+ * the outcome is known. */
+static __always_inline void begin_record(struct allseer_event *e, enum allseer_event_type type,
+					 allseer_cgroup_id_t cgroup_id)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	__u64 pid_tgid = bpf_get_current_pid_tgid(), uid_gid = bpf_get_current_uid_gid();
+
+	e->timestamp = bpf_ktime_get_ns();
+	e->type = type;
+	e->ret = 0;
+	e->version = ALLSEER_ABI_VERSION;
+	e->flags = ALLSEER_EVT_F_OUTCOME_UNKNOWN;
+	e->proc.cgroup_id = cgroup_id;
+	e->proc.start_time = BPF_CORE_READ(task, group_leader, start_boottime);
+	e->proc.pid = (__u32)(pid_tgid >> 32);
+	e->proc.tid = (__u32)pid_tgid;
+	e->proc.ppid = BPF_CORE_READ(task, real_parent, tgid);
+	e->proc.uid = (__u32)uid_gid;
+	e->proc.gid = (__u32)(uid_gid >> 32);
+	e->proc._pad = 0;
+	bpf_get_current_comm(&e->proc.comm, sizeof(e->proc.comm));
+}
+
 /* report_two_names submits a record for an operation that gives a file another
  * name: which file, by the kernel's own name for it, and the name it gets.
  * bpf_d_path is not allowed on these hooks, so both come from walk_path. The
@@ -2077,9 +2124,7 @@ static __always_inline int report_two_names(enum allseer_event_type type, struct
 {
 	struct allseer_event *e;
 	allseer_cgroup_id_t cgroup_id;
-	struct task_struct *task;
 	struct vfsmount *mnt;
-	__u64 pid_tgid, uid_gid;
 	const __u32 slot = type == ALLSEER_EVT_FILE_LINK ? ALLSEER_SLOT_LINK : ALLSEER_SLOT_RENAME;
 
 	cgroup_id = bpf_get_current_cgroup_id();
@@ -2092,25 +2137,7 @@ static __always_inline int report_two_names(enum allseer_event_type type, struct
 		return 0;
 	}
 
-	e->timestamp = bpf_ktime_get_ns();
-	e->type = type;
-	e->ret = 0;
-	e->version = ALLSEER_ABI_VERSION;
-	e->flags = ALLSEER_EVT_F_OUTCOME_UNKNOWN;
-
-	pid_tgid = bpf_get_current_pid_tgid();
-	uid_gid = bpf_get_current_uid_gid();
-	task = (struct task_struct *)bpf_get_current_task();
-	e->proc.cgroup_id = cgroup_id;
-	e->proc.start_time = BPF_CORE_READ(task, group_leader, start_boottime);
-	e->proc.pid = (__u32)(pid_tgid >> 32);
-	e->proc.tid = (__u32)pid_tgid;
-	e->proc.ppid = BPF_CORE_READ(task, real_parent, tgid);
-	e->proc.uid = (__u32)uid_gid;
-	e->proc.gid = (__u32)(uid_gid >> 32);
-	e->proc._pad = 0;
-	bpf_get_current_comm(&e->proc.comm, sizeof(e->proc.comm));
-
+	begin_record(e, type, cgroup_id);
 	ALLSEER_CLEAR_PAYLOAD(e);
 
 	mnt = BPF_CORE_READ(new_dir, mnt);
@@ -2156,6 +2183,136 @@ int BPF_PROG(path_rename, const struct path *old_dir, struct dentry *old_dentry,
 {
 	return report_two_names(ALLSEER_EVT_FILE_RENAME, old_dentry, new_dir, new_dentry,
 				flags & ALLSEER_RENAME_EXCHANGE ? ALLSEER_PATH_EXCHANGED : 0);
+}
+
+/* Where a record about one name puts that name. The record ends after it. */
+#define ALLSEER_NAME_AT \
+	(offsetof(struct allseer_event, payload) + offsetof(struct allseer_file_payload, path))
+
+/* report_name submits a record for an operation on one file, by the kernel's
+ * own name for it, reversed as walk_path writes it.
+ *
+ * Removing a directory tree is one of these per file, and a program does a
+ * hundred thousand of them in a second. So the record ends with the name, which
+ * makes it a tenth of the full size and lets the ring hold ten times as many.
+ *
+ * These hooks run before the kernel compares the caller with the file's owner,
+ * so an attempt it then refuses is reported too. */
+static __always_inline int report_name(enum allseer_event_type type, struct dentry *dentry, struct vfsmount *mnt,
+				       __u32 open_flags, __u32 mode, const __u32 slot)
+{
+	struct allseer_event *e;
+	allseer_cgroup_id_t cgroup_id;
+	__u32 key = slot, flags;
+	long len = 0;
+
+	cgroup_id = bpf_get_current_cgroup_id();
+	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
+		return 0;
+	e = bpf_map_lookup_elem(&record_staging, &key);
+	if (!e)
+		return 0;
+
+	flags = walk_path_len(dentry, mnt, e->payload.file.path, ALLSEER_PATH_MAX, slot, &len);
+	/* A file without a name, such as a temporary one already removed, can only
+	 * be reached by who holds it open. If it is given a name, that is reported. */
+	if (type != ALLSEER_EVT_FILE_UNLINK && (flags & ALLSEER_DIR_DELETED))
+		return 0;
+	if (len < 1 || len > ALLSEER_PATH_MAX) {
+		e->payload.file.path[0] = 0;
+		flags |= ALLSEER_DIR_UNAVAILABLE;
+		len = 1;
+	}
+
+	begin_record(e, type, cgroup_id);
+	e->payload.file.inode = BPF_CORE_READ(dentry, d_inode, i_ino);
+	e->payload.file.device = BPF_CORE_READ(dentry, d_inode, i_sb, s_dev);
+	e->payload.file.bytes = 0;
+	e->payload.file.flags = open_flags;
+	e->payload.file.mode = mode;
+	e->payload.file.dirfd = 0;
+	e->payload.file.path_flags = ALLSEER_PATH_INFO | ALLSEER_PATH_KERNEL | flags;
+
+	if (bpf_ringbuf_output(&events, e, ALLSEER_NAME_AT + len, allseer_submit_flags()))
+		count_ringbuf_drop(cgroup_id);
+	return 0;
+}
+
+/* path_unlink and path_rmdir: fentry on the hooks every removal of a name
+ * reaches: unlink(2), unlinkat(2), rmdir(2) and IORING_OP_UNLINKAT. A name that
+ * does not exist never gets this far. */
+SEC("fentry/security_path_unlink")
+int BPF_PROG(path_unlink, const struct path *dir, struct dentry *dentry)
+{
+	return report_name(ALLSEER_EVT_FILE_UNLINK, dentry, BPF_CORE_READ(dir, mnt), 0, 0, ALLSEER_SLOT_UNLINK);
+}
+
+SEC("fentry/security_path_rmdir")
+int BPF_PROG(path_rmdir, const struct path *dir, struct dentry *dentry)
+{
+	return report_name(ALLSEER_EVT_FILE_UNLINK, dentry, BPF_CORE_READ(dir, mnt), 0, 0, ALLSEER_SLOT_RMDIR);
+}
+
+/* path_chmod: fentry on security_path_chmod, which chmod(2), fchmod(2),
+ * fchmodat(2) and fchmodat2(2) all reach. mode is the one asked for. */
+SEC("fentry/security_path_chmod")
+int BPF_PROG(path_chmod, const struct path *path, umode_t mode)
+{
+	return report_name(ALLSEER_EVT_FILE_CHMOD, BPF_CORE_READ(path, dentry), BPF_CORE_READ(path, mnt), 0,
+			   mode & 07777, ALLSEER_SLOT_CHMOD);
+}
+
+/* O_WRONLY | O_TRUNC, the same on every Linux port. */
+#define ALLSEER_OPEN_TO_EMPTY  (0x1 | 0x200)
+
+/* path_truncate: fentry on security_path_truncate, which truncate(2) reaches. It
+ * empties a file nobody opened, so it is reported as the write an open with
+ * O_TRUNC is. Kernels before 6.2 bring those opens and ftruncate(2) here too,
+ * and they are reported twice there. */
+SEC("fentry/security_path_truncate")
+int BPF_PROG(path_truncate, const struct path *path)
+{
+	return report_name(ALLSEER_EVT_FILE_WRITE, BPF_CORE_READ(path, dentry), BPF_CORE_READ(path, mnt),
+			   ALLSEER_OPEN_TO_EMPTY, 0, ALLSEER_SLOT_TRUNCATE);
+}
+
+/* path_symlink: fentry on security_path_symlink, which symlink(2), symlinkat(2)
+ * and IORING_OP_SYMLINKAT reach.
+ *
+ * What a symlink points at is judged when it is followed, because every other
+ * probe reports the file reached. Where the link is put is judged here: in a
+ * directory whose files are run at login, a link is as good as a file, and no
+ * open makes it. */
+SEC("fentry/security_path_symlink")
+int BPF_PROG(path_symlink, const struct path *dir, struct dentry *dentry, const char *old_name)
+{
+	struct allseer_event *e;
+	allseer_cgroup_id_t cgroup_id;
+	long n;
+
+	cgroup_id = bpf_get_current_cgroup_id();
+	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
+		return 0;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		count_ringbuf_drop(cgroup_id);
+		return 0;
+	}
+	begin_record(e, ALLSEER_EVT_FILE_SYMLINK, cgroup_id);
+	ALLSEER_CLEAR_PAYLOAD(e);
+
+	e->payload.link.src_flags = ALLSEER_PATH_INFO;
+	n = bpf_probe_read_kernel_str(e->payload.link.src, sizeof(e->payload.link.src), old_name);
+	if (n < 0)
+		e->payload.link.src_flags |= ALLSEER_PATH_UNREADABLE;
+	else if (n == sizeof(e->payload.link.src))
+		e->payload.link.src_flags |= ALLSEER_PATH_TRUNCATED;
+	e->payload.link.dst_flags = walk_path(dentry, BPF_CORE_READ(dir, mnt), e->payload.link.dst, ALLSEER_PATH_MAX,
+					      ALLSEER_SLOT_SYMLINK);
+
+	bpf_ringbuf_submit(e, allseer_submit_flags());
+	return 0;
 }
 
 /* PTRACE_MODE_ATTACH, from include/linux/ptrace.h. */

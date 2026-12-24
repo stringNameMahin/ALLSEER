@@ -100,6 +100,29 @@ func TestEndWaitsForEventsBehindAnotherSession(t *testing.T) {
 	}
 }
 
+// While records wait in the kernel's buffer, a quiet session is not a finished
+// one: its last events may be among them.
+func TestEndWaitsWhileTelemetryIsBehind(t *testing.T) {
+	r := newRig(t, policy.ModeMonitor, time.Minute)
+	sid := r.start(t, "run the go tests")
+	r.tel.behind.Store(true)
+	done := make(chan error, 1)
+	go func() { _, err := r.client.EndSession(context.Background(), sid, 0); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("the session ended with events still to come: %v", err)
+	case <-time.After(4 * r.d.settle):
+	}
+	r.feed(t, sid, read(r.ws+"/main.go"))
+	r.tel.behind.Store(false)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if end := r.ended(t, sid); !end.TelemetryComplete || len(r.audit.all()) != 1 {
+		t.Fatalf("end = %+v with %d decisions, want the late event recorded", end, len(r.audit.all()))
+	}
+}
+
 // A loss after the last event has no event to travel on.
 func TestTrailingLossMakesTelemetryIncomplete(t *testing.T) {
 	r := newRig(t, policy.ModeMonitor, time.Minute)

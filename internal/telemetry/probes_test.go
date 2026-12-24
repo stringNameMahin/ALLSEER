@@ -68,7 +68,8 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 		ProgProcExec, ProgProcExit,
 		ProgOpenatEnter, ProgOpenatExit,
 		ProgConnectEnter, ProgConnectExit,
-		ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename, ProgPtraceAccess, ProgMountNS,
+		ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename,
+		ProgPathUnlink, ProgPathRmdir, ProgPathChmod, ProgPathTruncate, ProgPathSymlink, ProgPtraceAccess, ProgMountNS,
 	}, ProgPrivPairs()...)
 
 	got := make(map[string]bool)
@@ -89,22 +90,23 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 	}
 }
 
-// Thirty-five programs: the twenty-six tracepoint programs, the fentry/fexit
+// Forty programs: the twenty-six tracepoint programs, the fentry/fexit
 // pair on do_sys_openat2, and the fentry hooks on security_file_open,
 // security_socket_connect, security_unix_stream_connect, security_path_link,
-// security_path_rename, security_ptrace_access_check and copy_mnt_ns.
-func TestProbeTableIsThirtyFivePrograms(t *testing.T) {
-	if n := len(AllProbes()); n != 35 {
-		t.Errorf("AllProbes() = %d programs, want 35", n)
+// security_path_rename, security_path_unlink, _rmdir, _chmod, _truncate and
+// _symlink, security_ptrace_access_check and copy_mnt_ns.
+func TestProbeTableIsFortyPrograms(t *testing.T) {
+	if n := len(AllProbes()); n != 40 {
+		t.Errorf("AllProbes() = %d programs, want 40", n)
 	}
 }
 
-// Twenty-two degradation units, never thirty-five. Two sched singletons,
-// thirteen enter/exit pairs and seven fentry singletons.
-func TestProbeFamiliesAreTwentyTwoUnits(t *testing.T) {
+// Twenty-six degradation units, never forty. Two sched singletons, thirteen
+// enter/exit pairs, the two removals and ten fentry singletons.
+func TestProbeFamiliesAreTwentySixUnits(t *testing.T) {
 	families := AllProbeFamilies()
-	if len(families) != 22 {
-		t.Fatalf("AllProbeFamilies() = %d units, want 22", len(families))
+	if len(families) != 26 {
+		t.Fatalf("AllProbeFamilies() = %d units, want 26", len(families))
 	}
 
 	singletons, pairs := 0, 0
@@ -118,11 +120,11 @@ func TestProbeFamiliesAreTwentyTwoUnits(t *testing.T) {
 			t.Errorf("family %q has %d programs, want 1 or 2", f.Name, len(f.Programs))
 		}
 	}
-	if singletons != 9 {
-		t.Errorf("%d singleton families, want 9", singletons)
+	if singletons != 12 {
+		t.Errorf("%d singleton families, want 12", singletons)
 	}
-	if pairs != 13 {
-		t.Errorf("%d paired families, want 13", pairs)
+	if pairs != 14 {
+		t.Errorf("%d paired families, want 14", pairs)
 	}
 }
 
@@ -382,12 +384,13 @@ func TestEveryOpenEntryPointIsWatchedWhenFullyAttached(t *testing.T) {
 	}
 }
 
-// Exactly seven programs may be dropped at load time, and they are the fentry
+// Exactly these programs may be dropped at load time, and they are the fentry
 // hooks. Anything else in this list would mean a tracepoint program could
 // vanish without the floor check or a family noticing.
 func TestOptionalProgramsAreTheFentryHooksOnly(t *testing.T) {
 	opt := OptionalPrograms()
-	if want := []string{ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename, ProgPtraceAccess, ProgMountNS}; !slices.Equal(opt, want) {
+	if want := []string{ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename,
+		ProgPathUnlink, ProgPathRmdir, ProgPathChmod, ProgPathTruncate, ProgPathSymlink, ProgPtraceAccess, ProgMountNS}; !slices.Equal(opt, want) {
 		t.Fatalf("OptionalPrograms() = %v, want only %v", opt, want)
 	}
 	for _, d := range AllProbes() {
@@ -492,7 +495,7 @@ func TestUnsupportedIsNotReportedAsAGap(t *testing.T) {
 	cov := ComputeCoverage(allAttached())
 
 	if len(cov.Unsupported) == 0 {
-		t.Fatal("no unsupported kinds, but this object has no unlink or chmod probe")
+		t.Fatal("no unsupported kinds, but this object has no chown or mount probe")
 	}
 	for _, k := range cov.Unsupported {
 		if contains(cov.Observable, k) {
@@ -502,8 +505,8 @@ func TestUnsupportedIsNotReportedAsAGap(t *testing.T) {
 			t.Errorf("%s is reported as a degradation gap, but nothing emits it", k)
 		}
 	}
-	if !contains(cov.Unsupported, capability.KindFileDelete) {
-		t.Error("fs.delete has no probe in this object and should be unsupported")
+	if !contains(cov.Unsupported, capability.KindFileChown) {
+		t.Error("fs.chown has no probe in this object and should be unsupported")
 	}
 }
 
@@ -571,7 +574,7 @@ func TestGrantGapNamesUngovernedGrants(t *testing.T) {
 	granted := []capability.Kind{
 		capability.KindProcessExec,
 		capability.KindNetConnect,
-		capability.KindFileDelete,
+		capability.KindFileChown,
 	}
 	gap := cov.GrantGap(granted)
 
@@ -581,8 +584,8 @@ func TestGrantGapNamesUngovernedGrants(t *testing.T) {
 	if !contains(gap, capability.KindNetConnect) {
 		t.Error("net.connect was granted and is unobservable, but is not in the gap")
 	}
-	if !contains(gap, capability.KindFileDelete) {
-		t.Error("fs.delete has no probe at all, but is not in the gap")
+	if !contains(gap, capability.KindFileChown) {
+		t.Error("fs.chown has no probe at all, but is not in the gap")
 	}
 
 	if len(ComputeCoverage(allAttached()).GrantGap(
@@ -612,8 +615,8 @@ func TestCoverageRoundTripsThroughJSON(t *testing.T) {
 		t.Errorf("Unobservable = %d kinds after round trip, want %d",
 			len(back.Unobservable), len(cov.Unobservable))
 	}
-	if len(back.Probes) != 35 {
-		t.Errorf("Probes = %d after round trip, want 35", len(back.Probes))
+	if len(back.Probes) != 40 {
+		t.Errorf("Probes = %d after round trip, want 40", len(back.Probes))
 	}
 
 	var missing []string
@@ -711,7 +714,7 @@ func TestBugReportFlagsAFloorBreach(t *testing.T) {
 func TestBugReportOnAHealthyLoadReportsNoFailures(t *testing.T) {
 	report := ComputeCoverage(allAttached()).BugReport()
 
-	if !strings.Contains(report, "All 22 probe families attached.") {
+	if !strings.Contains(report, "All 26 probe families attached.") {
 		t.Errorf("healthy report does not say so\n\n%s", report)
 	}
 	if strings.Contains(report, "Attach failures:") {
@@ -824,7 +827,7 @@ func TestTheConnectHookAloneKeepsConnectObservable(t *testing.T) {
 }
 
 // The link hook makes fs.link observable through link, linkat and io_uring,
-// for successful links only, and leaves symlinks reported as unwatched.
+// for successful links only. Symbolic links are files being made.
 func TestTheLinkHookCoversHardLinksOnly(t *testing.T) {
 	cov := ComputeCoverage(allAttached())
 	if !contains(cov.Observable, capability.KindFileLink) {
@@ -832,22 +835,54 @@ func TestTheLinkHookCoversHardLinksOnly(t *testing.T) {
 	}
 	gap := gapFor(cov, capability.KindFileLink)
 	if gap == nil {
-		t.Fatal("fs.link reports no gap, but symlinks are never watched")
+		t.Fatal("fs.link reports no gap, but refused links are never seen")
 	}
 	for _, want := range []string{"link", "linkat", "io_uring"} {
 		if !containsEntry(gap.SuccessOnly, want) {
 			t.Errorf("%s is not reported as watched for successes only: %+v", want, gap)
 		}
 	}
+	made := gapFor(cov, capability.KindFileCreate)
 	for _, want := range []string{"symlink", "symlinkat"} {
-		if !containsEntry(gap.Missing, want) {
-			t.Errorf("%s is not reported unwatched: %+v", want, gap)
+		if made == nil || !containsEntry(made.Observed, want) || containsEntry(made.SuccessOnly, want) {
+			t.Errorf("%s is not reported watched as fs.create: %+v", want, made)
 		}
 	}
 
 	without := ComputeCoverage(withDetached(allAttached(), ProgPathLink))
 	if contains(without.Observable, capability.KindFileLink) {
 		t.Error("fs.link is observable without the link hook")
+	}
+}
+
+// Removing files and changing permissions are watched through every entry point,
+// refused attempts included.
+func TestRemovalsAndPermissionsAreFullyWatched(t *testing.T) {
+	cov := ComputeCoverage(allAttached())
+	for kind, prog := range map[capability.Kind]string{
+		capability.KindFileDelete: ProgPathRmdir, capability.KindFileChmod: ProgPathChmod,
+	} {
+		if !contains(cov.Observable, kind) || gapFor(cov, kind) != nil {
+			t.Errorf("%s is not fully watched: %+v", kind, gapFor(cov, kind))
+		}
+		if contains(ComputeCoverage(withDetached(allAttached(), prog)).Observable, kind) {
+			t.Errorf("%s counts as observed without %s", kind, prog)
+		}
+	}
+}
+
+// Seeing truncate and symlink, and no open, is not seeing writes and new files:
+// a session governed on that would miss nearly every one of them.
+func TestTheRareWaysAloneDoNotMakeAKindObserved(t *testing.T) {
+	cov := ComputeCoverage(withDetached(allAttached(), ProgOpenatExit, ProgFileOpen))
+	for _, k := range []capability.Kind{capability.KindFileWrite, capability.KindFileCreate} {
+		if contains(cov.Observable, k) || !contains(cov.UnobservableCore(), k) {
+			t.Errorf("%s counts as observed with no open probe attached", k)
+		}
+	}
+	lost := ComputeCoverage(withDetached(allAttached(), ProgPathTruncate, ProgPathSymlink)).DegradedEntryPoints()
+	if len(lost) != 2 || !slices.Equal(lost[0].Missing, []string{"truncate"}) || !slices.Equal(lost[1].Missing, []string{"symlink", "symlinkat"}) {
+		t.Errorf("without the two programs the coverage lost %+v", lost)
 	}
 }
 

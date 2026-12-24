@@ -44,6 +44,8 @@ type fakeTel struct {
 	loss uint64
 	// dropped is the collector's cumulative loss count.
 	dropped atomic.Uint64
+	// behind says records wait where the daemon cannot count them.
+	behind atomic.Bool
 	// families replaces the default family coverage.
 	families []telemetry.FamilyCoverage
 }
@@ -51,7 +53,7 @@ type fakeTel struct {
 func newFakeTel() *fakeTel {
 	return &fakeTel{ch: make(chan event.Event, 256), attached: map[string]uint64{}, observe: []capability.Kind{
 		capability.KindFileRead, capability.KindFileWrite, capability.KindFileCreate, capability.KindFileLink,
-		capability.KindProcessExec, capability.KindProcessExit, capability.KindNetConnect, capability.KindIPCUnixSock,
+		capability.KindFileDelete, capability.KindFileChmod, capability.KindProcessExec, capability.KindProcessExit, capability.KindNetConnect, capability.KindIPCUnixSock,
 	}}
 }
 
@@ -60,7 +62,7 @@ func (f *fakeTel) Start(context.Context) error { return nil }
 func (f *fakeTel) Close() error                { return nil }
 func (f *fakeTel) Stats() event.SourceStats    { return event.SourceStats{} }
 func (f *fakeTel) CollectorStats() telemetry.CollectorStats {
-	return telemetry.CollectorStats{SourceStats: event.SourceStats{DroppedEvents: f.dropped.Load()}}
+	return telemetry.CollectorStats{SourceStats: event.SourceStats{DroppedEvents: f.dropped.Load()}, Backlogged: f.behind.Load()}
 }
 func (f *fakeTel) TakeLoss(context.Context, string) uint64 {
 	f.mu.Lock()

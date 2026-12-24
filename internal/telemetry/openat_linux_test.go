@@ -328,7 +328,7 @@ func collectUntil(t *testing.T, records <-chan []byte, d time.Duration, visit fu
 			if !ok {
 				return
 			}
-			rec, err := abi.DecodeRecord(raw)
+			rec, err := abi.DecodeRecord(completed(raw))
 			if err != nil {
 				t.Errorf("abi.DecodeRecord on a %d-byte record: %v", len(raw), err)
 				continue

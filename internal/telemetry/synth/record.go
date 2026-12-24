@@ -313,10 +313,12 @@ func record(s Spec, proc *Proc, timestamp uint64) ([]byte, error) {
 	}
 
 	switch {
-	case s.File != nil && (s.Type == abi.EvtFileLink || s.Type == abi.EvtFileRename):
-		if err := putLink(raw, s.File); err != nil {
+	case s.File != nil && (s.Type == abi.EvtFileLink || s.Type == abi.EvtFileRename || s.Type == abi.EvtFileSymlink):
+		if err := putLink(raw, s.Type, s.File); err != nil {
 			return nil, err
 		}
+	case s.File != nil && s.Type != abi.EvtFileOpen:
+		return putNamed(raw, s.File)
 	case s.File != nil:
 		if err := putFile(raw, s.File); err != nil {
 			return nil, err
@@ -360,6 +362,10 @@ func (s Spec) check() error {
 
 	switch s.Type {
 	case abi.EvtFileOpen, abi.EvtFileWrite, abi.EvtFileUnlink, abi.EvtFileChmod:
+		if s.Type != abi.EvtFileOpen && s.File != nil && !strings.HasPrefix(s.File.Path, "/") {
+			return fmt.Errorf("%w: %s carries the name the kernel walked, so the spec needs an absolute "+
+				"File.Path", ErrPayloadMismatch, s.Type)
+		}
 		if s.File == nil {
 			return fmt.Errorf("%w: %s carries struct allseer_file_payload and the spec has none",
 				ErrPayloadMismatch, s.Type)
@@ -373,6 +379,12 @@ func (s Spec) check() error {
 		if s.File == nil || !strings.HasPrefix(s.File.Path, "/") {
 			return fmt.Errorf("%w: %s carries the source as the kernel walked it, so the spec needs an "+
 				"absolute File.Path", ErrPayloadMismatch, s.Type)
+		}
+
+	case abi.EvtFileSymlink:
+		if s.File == nil || !strings.HasPrefix(s.File.NewPath, "/") {
+			return fmt.Errorf("%w: %s carries the new link as the kernel walked it, so the spec needs an "+
+				"absolute File.NewPath", ErrPayloadMismatch, s.Type)
 		}
 
 	case abi.EvtProcExec:
@@ -466,10 +478,36 @@ func putFile(raw []byte, f *File) error {
 	return putString(raw, base+abi.OffsetFilePayloadDir, abi.DirMax, reversed, "file.dir")
 }
 
-// putLink writes struct allseer_link_payload: Path is the source and NewPath
-// the name created, each as a complete kernel walk.
-func putLink(raw []byte, f *File) error {
+// putNamed writes a record about one name, which is a complete kernel walk and
+// where the record ends.
+func putNamed(raw []byte, f *File) ([]byte, error) {
 	base := abi.OffsetEventPayload
+	put64(raw, base+abi.OffsetFilePayloadInode, f.Inode)
+	put64(raw, base+abi.OffsetFilePayloadDevice, f.Device)
+	put32(raw, base+abi.OffsetFilePayloadFlags, f.Flags)
+	put32(raw, base+abi.OffsetFilePayloadMode, f.Mode)
+	put32(raw, base+abi.OffsetFilePayloadPathFlags,
+		uint32(abi.AllseerPathInfo|abi.AllseerPathKernel|abi.AllseerDirComplete)|f.PathFlags)
+	name, at := reverseDir(f.Path), base+abi.OffsetFilePayloadPath
+	if err := putString(raw, at, abi.PathMax, name, "file.path"); err != nil {
+		return nil, err
+	}
+	return raw[:at+len(name)+1], nil
+}
+
+// putLink writes struct allseer_link_payload: Path is the source and NewPath
+// the name created, each as a complete kernel walk. The source of a symbolic
+// link is the text it was given.
+func putLink(raw []byte, typ abi.EventType, f *File) error {
+	base := abi.OffsetEventPayload
+	if typ == abi.EvtFileSymlink {
+		put32(raw, base+abi.OffsetLinkPayloadSrcFlags, uint32(abi.AllseerPathInfo))
+		put32(raw, base+abi.OffsetLinkPayloadDstFlags, uint32(abi.AllseerDirComplete)|f.PathFlags)
+		if err := putString(raw, base+abi.OffsetLinkPayloadSrc, abi.PathMax, f.Path, "link.src"); err != nil {
+			return err
+		}
+		return putString(raw, base+abi.OffsetLinkPayloadDst, abi.PathMax, reverseDir(f.NewPath), "link.dst")
+	}
 	put64(raw, base+abi.OffsetLinkPayloadInode, f.Inode)
 	put64(raw, base+abi.OffsetLinkPayloadDevice, f.Device)
 	put32(raw, base+abi.OffsetLinkPayloadSrcFlags, uint32(abi.AllseerDirComplete)|f.PathFlags)

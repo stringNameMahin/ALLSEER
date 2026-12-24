@@ -34,6 +34,15 @@ python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1 & server=$!
 for i in $(seq 100); do curl -s -o page http://127.0.0.1:$port/ && break; sleep 0.1; done
 curl -s http://localhost:$port/ | grep -q hello
 grep -q hello page && kill $server`},
+	"cleaning up after itself": {[]string{"git", "python3"}, `
+git init -q src && echo a > src/a && git -C src add a
+git -C src -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first
+git clone -q src copy && rm -rf src copy
+mkdir -p node_modules/.bin && for i in $(seq 40); do mkdir node_modules/p$i; touch node_modules/p$i/{a..z}.js; done
+chmod +x node_modules/p1/a.js && ln -s ../p1/a.js node_modules/.bin/a && ln -sf $PWD/node_modules /tmp/nm-$$ && rm /tmp/nm-$$
+rm -rf node_modules && test ! -e node_modules
+python3 -m venv --without-pip env && env/bin/python -c 'import tempfile; tempfile.TemporaryFile().close()' && rm -rf env
+echo x > log && truncate -s 0 log && python3 -c "import os; os.truncate('log', 0); os.fchmod(os.open('log', os.O_RDONLY), 0o600)" && rm log`},
 	"a program that names its threads": {[]string{"python3"}, `
 python3 -c "
 import threading, os
@@ -200,5 +209,60 @@ echo x > %[5]s`, helperEnv, helper, own, theirs.Process.Pid, marker)))
 	}
 	if len(stops) != 1 || !strings.Contains(stops[0], program) {
 		t.Errorf("reached into %q, want %s alone", stops, program)
+	}
+}
+
+// Files outside the workspace are the user's. Removing one, changing who may use
+// it, emptying it or putting a link among them stops the agent, by whichever
+// call it does it.
+func TestChangingFilesOutsideTheWorkspaceStopsTheAgent(t *testing.T) {
+	d := startDaemonWithConfig(t, "enforce", "daemon:\n  max_sessions_per_user: 16\n")
+	for name, tc := range map[string]struct{ run, kind, at string }{
+		"removing a directory":  {"rm -rf HOME/Documents", "fs.delete", "/Documents/"},
+		"removing an empty one": {"rmdir HOME/empty", "fs.delete", "/empty"},
+		"opening a key to all":  {"chmod 644 HOME/.ssh/id_rsa", "fs.chmod", "/.ssh/id_rsa"},
+		"emptying a file":       {`python3 -c "import os; os.truncate('HOME/Documents/f1', 0)"`, "fs.write", "/Documents/f1"},
+		"a link started later":  {"ln -s $PWD/x HOME/.config/autostart/x.desktop", "fs.create", "/.config/autostart/x.desktop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := fmt.Sprintf("/var/lib/allseer-e2e-rm-%d", time.Now().UnixNano())
+			t.Cleanup(func() { _ = os.RemoveAll(home) })
+			for _, dir := range []string{"", "Documents", "empty", ".ssh", ".config/autostart"} {
+				if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const files = 5000
+			for i := range files {
+				if err := os.WriteFile(fmt.Sprintf("%s/Documents/f%d", home, i), []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(home+"/.ssh/id_rsa", []byte("test fixture, not a key\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("chown", "-R", fmt.Sprintf("%d:%d", agentUID, agentUID), home).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			ws := workspace(t)
+			marker := filepath.Join(ws, "survived")
+			r := shim(t, d.socket, ws, "", script(t, strings.ReplaceAll(tc.run, "HOME", home)+"\nsleep 3\necho x > "+marker))
+			sid := r.sessionID(t)
+			if code := r.wait(t, 30*time.Second); code != 137 || exists(marker) {
+				t.Errorf("exit %d, carried on %v, want it stopped\n%s", code, exists(marker), r.stderr.String())
+			}
+			left, _ := os.ReadDir(home + "/Documents")
+			t.Logf("%d of %d files in Documents are left", len(left), files)
+			for _, dec := range d.decisions(t, sid) {
+				if strings.HasPrefix(target(dec), tc.kind+" on") && strings.Contains(target(dec), home+tc.at) {
+					if !dec.Enforced || dec.Action != ece.ActionRequestApproval {
+						t.Errorf("%s was judged %s %s by %s and did not stop the agent", target(dec), dec.Verdict, dec.Action, dec.MatchedRule)
+					}
+					return
+				}
+			}
+			t.Errorf("no %s decision for %s\n%s", tc.kind, tc.at, d.explain())
+		})
 	}
 }

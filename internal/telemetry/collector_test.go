@@ -197,32 +197,74 @@ func TestCollectorAttributesByCgroupAndSequences(t *testing.T) {
 	}
 }
 
-// A full consumer channel drops events, and the next delivered event of that
-// session says how many were lost.
-func TestCollectorOverflowIsCountedAndReported(t *testing.T) {
+// A consumer that falls behind loses nothing: the records wait, in order, where
+// there is room for them. What the daemon asks for meanwhile is answered.
+func TestCollectorWaitsForASlowConsumer(t *testing.T) {
 	f := newFakeLoader()
 	c := startCollector(t, f, 1)
-	if err := c.AttachCgroup(context.Background(), "s", 5, 0); err != nil {
+	ctx := context.Background()
+	if err := c.AttachCgroup(ctx, "s", 5, 0); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 4; i++ {
+	if c.CollectorStats().Backlogged {
+		t.Error("behind before anything happened")
+	}
+	for range 4 {
 		f.push(t, open(10, 1, 5, "/a"))
 	}
+	// Both names of a rename wait the same way.
+	rename := moved(abi.EvtFileRename, "/ws/a", "/ws/b", 0)
+	rename.Proc.CgroupID = 5
+	f.push(t, rename)
+	f.lose(5, 7)
 	deadline := time.Now().Add(2 * time.Second)
-	for c.CollectorStats().Overflow < 3 && time.Now().Before(deadline) {
+	for !c.CollectorStats().Backlogged && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	// Longer than a wait is remembered, because this one goes on.
+	time.Sleep(150 * time.Millisecond)
+	if !c.CollectorStats().Backlogged {
+		t.Fatal("not behind with a full channel and records waiting")
+	}
+	if err := c.AttachCgroup(ctx, "other", 6, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DetachSession(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.TakeLoss(ctx, "s"); n != 7 {
+		t.Errorf("TakeLoss = %d while events wait, want the kernel's 7", n)
+	}
+	for i := 1; i <= 6; i++ {
+		if e := next(t, c); e.Sequence != uint64(i) || e.Dropped != 0 {
+			t.Fatalf("event %d: seq %d dropped %d", i, e.Sequence, e.Dropped)
+		}
+	}
+	for c.CollectorStats().Backlogged && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := c.CollectorStats().Overflow; got != 3 {
-		t.Fatalf("Overflow = %d, want 3", got)
+	if st := c.CollectorStats(); st.Backlogged || st.DroppedEvents != 7 {
+		t.Errorf("after catching up: behind %v, dropped %d, want the kernel's 7 only", st.Backlogged, st.DroppedEvents)
 	}
-	first := next(t, c)
-	if first.Dropped != 0 || first.Sequence != 1 {
-		t.Fatalf("first event: seq %d dropped %d", first.Sequence, first.Dropped)
+}
+
+// A collector waiting for a consumer that has gone away still stops.
+func TestCollectorClosesWhileWaiting(t *testing.T) {
+	f := newFakeLoader()
+	c := startCollector(t, f, 1)
+	_ = c.AttachCgroup(context.Background(), "s", 5, 0)
+	for range 4 {
+		f.push(t, open(10, 1, 5, "/a"))
 	}
-	f.push(t, open(10, 1, 5, "/b"))
-	e := next(t, c)
-	if e.Dropped != 3 || e.Sequence != 5 {
-		t.Fatalf("event after overflow: seq %d dropped %d, want seq 5 dropped 3", e.Sequence, e.Dropped)
+	for deadline := time.Now().Add(2 * time.Second); !c.CollectorStats().Backlogged && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	closed := make(chan struct{})
+	go func() { _ = c.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close waits for an event nobody will take")
 	}
 }
 
@@ -507,19 +549,38 @@ func TestCollectorReportsBothEndsOfARenameOrLink(t *testing.T) {
 	}
 }
 
-// The second event is counted as lost like any other when nothing takes it.
-func TestCollectorCountsALostDestination(t *testing.T) {
+// What removes a file, changes its permissions, empties it or makes a symbolic
+// link is judged on that file, by the kernel's name for it.
+func TestCollectorJudgesTheFileARecordNames(t *testing.T) {
 	f := newFakeLoader()
-	c := startCollector(t, f, 1)
-	ctx := context.Background()
-	_ = c.AttachCgroup(ctx, "s", 1, 0)
-	f.push(t, moved(abi.EvtFileRename, "/ws/a", "/ws/b", 0))
-	deadline := time.Now().Add(2 * time.Second)
-	for c.CollectorStats().Overflow == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	c, err := telemetry.NewLiveCollector(telemetry.Config{EventChannelSize: 16},
+		telemetry.CollectorOptions{Loader: f, Enrichers: []telemetry.Enricher{&telemetry.PathEnricher{}}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := c.TakeLoss(ctx, "s"); n != 1 {
-		t.Fatalf("loss = %d after the destination found no room, want 1", n)
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	_ = c.AttachCgroup(context.Background(), "s", 1, 0)
+	for _, tc := range []struct {
+		typ  abi.EventType
+		file synth.File
+		kind capability.Kind
+		want string
+	}{
+		{abi.EvtFileUnlink, synth.File{Path: "/h/doc/a"}, capability.KindFileDelete, "/h/doc/a"},
+		{abi.EvtFileChmod, synth.File{Path: "/h/.ssh/id", Mode: 0o644}, capability.KindFileChmod, "/h/.ssh/id"},
+		{abi.EvtFileWrite, synth.File{Path: "/h/db", Flags: 0x201}, capability.KindFileWrite, "/h/db"},
+		{abi.EvtFileSymlink, synth.File{Path: "../ws/x", NewPath: "/h/bin/x"}, capability.KindFileCreate, "/h/bin/x"},
+		{abi.EvtFileUnlink, synth.File{Path: "/h/doc/a", PathFlags: uint32(abi.AllseerDirTruncated)}, capability.KindFileDelete, ""},
+	} {
+		f.push(t, synth.Spec{Type: tc.typ, Flags: uint32(abi.AllseerEvtFOutcomeUnknown), File: &tc.file,
+			Proc: &synth.Proc{PID: 10, TID: 10, CgroupID: 1, StartTime: 1, Comm: "x"}})
+		e := next(t, c)
+		if e.Observation.Kind != tc.kind || e.Observation.Target != tc.want || !e.Result.OutcomeUnobserved {
+			t.Errorf("%s of %+v is judged as %s of %q", tc.typ, tc.file, e.Observation.Kind, e.Observation.Target)
+		}
 	}
 }
 

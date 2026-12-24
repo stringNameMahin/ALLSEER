@@ -714,7 +714,15 @@ func TestSpecRefusals(t *testing.T) {
 		}, ErrPayloadMismatch},
 		{"a destination on something that has none", Spec{
 			Type: abi.EvtFileChmod,
-			File: &File{Path: "a", NewPath: "b"},
+			File: &File{Path: "/a", NewPath: "/b"},
+		}, ErrPayloadMismatch},
+		{"a removal without the kernel's name", Spec{
+			Type: abi.EvtFileUnlink,
+			File: &File{Path: "a"},
+		}, ErrPayloadMismatch},
+		{"a symbolic link without its own name", Spec{
+			Type: abi.EvtFileSymlink,
+			File: &File{Path: "/target"},
 		}, ErrPayloadMismatch},
 		{"bytes on a connect", Spec{
 			Type: abi.EvtNetConnect,

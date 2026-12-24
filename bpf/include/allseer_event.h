@@ -70,6 +70,7 @@ enum allseer_event_type {
     ALLSEER_EVT_PRIV_CHANGE = 11,
     ALLSEER_EVT_PTRACE      = 12,
     ALLSEER_EVT_FILE_LINK   = 13,
+    ALLSEER_EVT_FILE_SYMLINK = 14,
 };
 
 /* Which credential operation an ALLSEER_EVT_PRIV_CHANGE record reports.
@@ -274,6 +275,11 @@ struct allseer_proc {
     char  comm[ALLSEER_COMM_LEN];
 };
 
+/* An operation on one file. In an ALLSEER_EVT_FILE_OPEN record, path is what
+ * path_flags says it is. In FILE_UNLINK, FILE_CHMOD and FILE_WRITE records it is
+ * the kernel's own name, reversed the way `dir` is, with DIR_* flags, and the
+ * record ends after its NUL: they come by the hundred thousand when a program
+ * removes a directory tree, and the rest would be empty. */
 struct allseer_file_payload {
     __u64 inode;
     __u64 device;
@@ -291,7 +297,10 @@ struct allseer_file_payload {
  * walked from dentries, reversed the way `dir` above is ("c/b/a/" for /a/b/c),
  * each with its own ALLSEER_DIR_* flags. inode and device are the source
  * file's: what the new name will refer to. src_flags also carries
- * ALLSEER_PATH_EXCHANGED. */
+ * ALLSEER_PATH_EXCHANGED.
+ *
+ * A symbolic link is the exception for src, which is the text it was given to
+ * point at, not reversed and with PATH_* flags. inode and device are zero. */
 struct allseer_link_payload {
     __u64 inode;
     __u64 device;

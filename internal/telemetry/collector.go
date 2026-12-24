@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,10 @@ const (
 	defaultEventChannelSize = 4096
 	defaultDropPoll         = 250 * time.Millisecond
 	detachGrace             = 2 * time.Second
+	// backlogWindow is how long after a wait the consumer counts as behind. A
+	// full buffer empties into the channel as fast as the consumer reads, so
+	// while there is one the waits are far closer together than this.
+	backlogWindow = 100 * time.Millisecond
 )
 
 // CollectorOptions are the parts of a collector that are not configuration.
@@ -67,8 +72,9 @@ type CollectorStats struct {
 	event.SourceStats
 	// KernelDrops are records the probes could not reserve ring space for.
 	KernelDrops uint64 `json:"kernel_drops"`
-	// Overflow are decoded events dropped because the consumer was behind.
-	Overflow uint64 `json:"overflow"`
+	// Backlogged means the consumer is behind by more than Events holds, or was
+	// a moment ago, so records wait in the kernel's buffer.
+	Backlogged bool `json:"backlogged"`
 	// Unattributed are records from a cgroup no session holds.
 	Unattributed uint64 `json:"unattributed"`
 	// EnrichErrors counts enricher failures. Those events are still delivered,
@@ -91,10 +97,11 @@ type collSession struct {
 //
 // A few goroutines decode and enrich records as the ring buffer yields them.
 // One then takes them in their original order, attributes them by cgroup,
-// tracks ancestry, resolves the observation, and delivers. It never blocks on
-// the consumer: a full output channel drops the event and charges the loss to
-// its session, and the next delivered event of that session carries the count
-// in Event.Dropped.
+// tracks ancestry, resolves the observation, and delivers. When the consumer is
+// behind it waits, and the records stay in the kernel's buffer. That holds many
+// times more of them than anything here, and counts what it has to refuse
+// against the session that lost it. The next delivered event of that session
+// carries the count in Event.Dropped.
 type LiveCollector struct {
 	cfg       Config
 	loader    Loader
@@ -126,9 +133,10 @@ type LiveCollector struct {
 	received     atomic.Uint64
 	decodeErrs   atomic.Uint64
 	kernelDrops  atomic.Uint64
-	overflow     atomic.Uint64
 	unattributed atomic.Uint64
 	enrichErrs   atomic.Uint64
+	// waited is when delivery last had to wait for the consumer, in nanoseconds.
+	waited atomic.Int64
 }
 
 var _ Collector = (*LiveCollector)(nil)
@@ -421,7 +429,7 @@ func (c *LiveCollector) CollectorStats() CollectorStats {
 	}
 	c.mu.Unlock()
 
-	kd, ov := c.kernelDrops.Load(), c.overflow.Load()
+	kd := c.kernelDrops.Load()
 	usage := 0.0
 	if cap(c.out) > 0 {
 		usage = float64(len(c.out)) / float64(cap(c.out))
@@ -429,13 +437,13 @@ func (c *LiveCollector) CollectorStats() CollectorStats {
 	return CollectorStats{
 		SourceStats: event.SourceStats{
 			EventsReceived:  c.received.Load(),
-			DroppedEvents:   kd + ov,
+			DroppedEvents:   kd,
 			DecodeErrors:    c.decodeErrs.Load(),
 			RingBufferUsage: usage,
 			Uptime:          up,
 		},
 		KernelDrops:  kd,
-		Overflow:     ov,
+		Backlogged:   time.Since(time.Unix(0, c.waited.Load())) < backlogWindow,
 		Unattributed: c.unattributed.Load(),
 		EnrichErrors: c.enrichErrs.Load(),
 		Sessions:     n,
@@ -535,7 +543,7 @@ func (c *LiveCollector) run(ctx context.Context, ahead <-chan *prepared) {
 			case <-ctx.Done():
 				return
 			}
-			c.handle(p.ev, p.err)
+			c.handle(ctx, p.ev, p.err)
 		}
 	}
 }
@@ -617,7 +625,7 @@ func (c *LiveCollector) TakeLoss(ctx context.Context, sessionID string) uint64 {
 	return n
 }
 
-func (c *LiveCollector) handle(ev *event.Event, err error) {
+func (c *LiveCollector) handle(ctx context.Context, ev *event.Event, err error) {
 	if err != nil {
 		// The record names no session once it cannot be decoded.
 		c.decodeErrs.Add(1)
@@ -655,15 +663,15 @@ func (c *LiveCollector) handle(ev *event.Event, err error) {
 		_ = c.tracker.Untrack(p.PID, p.StartTime)
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.send(s, ev)
+	c.send(ctx, s, ev)
 	for _, more := range otherEnds(ev) {
+		c.mu.Lock()
 		s.number(more)
+		c.mu.Unlock()
 		if obs, err := resolve.Observe(more); err == nil {
 			more.Observation = obs
 		}
-		c.send(s, more)
+		c.send(ctx, s, more)
 	}
 }
 
@@ -676,17 +684,23 @@ func (s *collSession) number(ev *event.Event) {
 	ev.ID = fmt.Sprintf("%s/%d", s.id, s.seq)
 }
 
-// send hands an event to the daemon with the losses it has to report, or
-// counts it as one. The caller holds the collector's lock.
-func (c *LiveCollector) send(s *collSession, ev *event.Event) {
-	ev.Dropped = s.pending
+// send hands an event to the daemon with the losses it has to report, and waits
+// for room. The lock is not held, because what makes room may need it.
+func (c *LiveCollector) send(ctx context.Context, s *collSession, ev *event.Event) {
+	c.mu.Lock()
+	ev.Dropped, s.pending = s.pending, 0
+	c.mu.Unlock()
 	select {
 	case c.out <- *ev:
-		s.pending = 0
+		return
 	default:
-		s.pending++
-		c.overflow.Add(1)
 	}
+	c.waited.Store(math.MaxInt64)
+	select {
+	case c.out <- *ev:
+	case <-ctx.Done():
+	}
+	c.waited.Store(time.Now().UnixNano())
 }
 
 // openWriteCreate is O_WRONLY|O_CREAT, the same on every Linux port. It is

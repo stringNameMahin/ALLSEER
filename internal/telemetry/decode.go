@@ -57,6 +57,7 @@ package telemetry
 // carrying somebody else's bytes in this build's field names.
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -182,11 +183,12 @@ func (*EventDecoder) EventSize() int { return abi.RecordSize }
 
 // Decode parses one ring buffer record into an event.
 //
-// The record must be exactly EventSize() bytes. The generated layer refuses
-// both directions, because a short record is a truncated read while a long one
-// is layout drift that reading fewer bytes cannot repair.
+// The record must be exactly EventSize() bytes, or end where completed says it
+// may. The generated layer refuses both directions, because a short record is a
+// truncated read while a long one is layout drift that reading fewer bytes
+// cannot repair.
 func (*EventDecoder) Decode(raw []byte) (*event.Event, error) {
-	rec, err := abi.DecodeRecord(raw)
+	rec, err := abi.DecodeRecord(completed(raw))
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: decoding record: %w", err)
 	}
@@ -249,6 +251,27 @@ func (*EventDecoder) Decode(raw []byte) (*event.Event, error) {
 	return e, nil
 }
 
+// nameAt is where a record about one name has it.
+const nameAt = abi.OffsetEventPayload + abi.OffsetFilePayloadPath
+
+// endsWithName reports whether records of a type end with the name they are
+// about, as bpf/include/allseer_event.h says of struct allseer_file_payload.
+func endsWithName(t abi.EventType) bool {
+	return t == abi.EvtFileUnlink || t == abi.EvtFileChmod || t == abi.EvtFileWrite
+}
+
+// completed gives a record that ends with its name the bytes it left out. Any
+// other short record is returned as it is, and refused for its length.
+func completed(raw []byte) []byte {
+	if len(raw) <= nameAt || len(raw) > nameAt+abi.PathMax || raw[len(raw)-1] != 0 ||
+		!endsWithName(abi.EventType(binary.NativeEndian.Uint32(raw[abi.OffsetEventType:]))) {
+		return raw
+	}
+	full := make([]byte, abi.RecordSize)
+	copy(full, raw)
+	return full
+}
+
 // decodePayload sets Capability and the one payload the event type defines.
 //
 // One switch, not two: choosing the capability and reading the payload are the
@@ -274,21 +297,13 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 
 	case abi.EvtFileWrite:
 		p := rec.File()
-		f, err := filePayload(&p)
-		if err != nil {
-			return err
-		}
 		e.Capability = capability.KindFileWrite
-		e.File = f
+		e.File = namedPayload(&p)
 
 	case abi.EvtFileUnlink:
 		p := rec.File()
-		f, err := filePayload(&p)
-		if err != nil {
-			return err
-		}
 		e.Capability = capability.KindFileDelete
-		e.File = f
+		e.File = namedPayload(&p)
 
 	case abi.EvtFileRename:
 		p := rec.Link()
@@ -300,14 +315,15 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 		e.Capability = capability.KindFileLink
 		e.File = linkPayload(&p)
 
+	case abi.EvtFileSymlink:
+		p := rec.Link()
+		e.Capability = capability.KindFileCreate
+		e.File = symlinkPayload(&p)
+
 	case abi.EvtFileChmod:
 		p := rec.File()
-		f, err := filePayload(&p)
-		if err != nil {
-			return err
-		}
 		e.Capability = capability.KindFileChmod
-		e.File = f
+		e.File = namedPayload(&p)
 
 	case abi.EvtProcExec:
 		p := rec.Exec()
@@ -852,6 +868,25 @@ func linkPayload(p *abi.LinkPayload) *event.FilePayload {
 	return out
 }
 
+// namedPayload reads the payload of a record about one file by the kernel's own
+// name for it. A walk that did not reach the root yields no path.
+func namedPayload(p *abi.FilePayload) *event.FilePayload {
+	out := &event.FilePayload{Flags: int32(p.Flags), Mode: p.Mode, Inode: p.Inode, Device: p.Device, KernelPath: true}
+	name, ok := walkedPath(p.Path[:], p.PathFlags)
+	out.Path, out.Truncated = name, !ok
+	return out
+}
+
+// symlinkPayload reads the record of a new symbolic link. It is judged as the
+// file it makes. What it points at is judged when something follows it.
+func symlinkPayload(p *abi.LinkPayload) *event.FilePayload {
+	out := &event.FilePayload{Flags: openWriteCreate, KernelPath: true}
+	name, ok := walkedPath(p.Dst[:], p.DstFlags)
+	out.Path, out.Truncated = name, !ok
+	out.LinkTarget, _ = abi.CString(p.Src[:])
+	return out
+}
+
 // walkedPath turns one walk_dir result into an absolute path, or reports that
 // it is not one.
 func walkedPath(raw []byte, flags uint32) (string, bool) {
@@ -1244,6 +1279,8 @@ func CapabilitiesFor(t abi.EventType) []capability.Kind {
 		return []capability.Kind{capability.KindFileChmod}
 	case abi.EvtFileLink:
 		return []capability.Kind{capability.KindFileLink}
+	case abi.EvtFileSymlink:
+		return []capability.Kind{capability.KindFileCreate}
 	case abi.EvtProcExec:
 		return []capability.Kind{capability.KindProcessExec}
 	case abi.EvtProcExit:

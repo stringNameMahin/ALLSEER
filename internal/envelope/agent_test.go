@@ -80,6 +80,10 @@ func TestAgentProfileBecomesGrants(t *testing.T) {
 	}{
 		{"its history", theAgent, capability.KindFileWrite, h + ".claude/projects/x/y.jsonl", inside},
 		{"its settings file", theAgent, capability.KindFileRename, h + ".claude.json.tmp.12.ab", inside},
+		{"clearing its history", theAgent, capability.KindFileDelete, h + ".claude/projects/x/y.jsonl", inside},
+		{"closing its history to others", theAgent, capability.KindFileChmod, h + ".claude/projects/x/y.jsonl", inside},
+		{"clearing its history by a shell", aShell, capability.KindFileDelete, h + ".claude/projects/x/y.jsonl", beyond},
+		{"the user's documents", theAgent, capability.KindFileDelete, h + "Documents/thesis.odt", beyond},
 		{"its history by a shell", aShell, capability.KindFileWrite, h + ".claude/projects/x/y.jsonl", beyond},
 		{"its tool servers by a shell", aShell, capability.KindFileCreate, h + ".claude.json", beyond},
 		{"its tool servers by nobody known", "", capability.KindFileCreate, h + ".claude.json", unsure},

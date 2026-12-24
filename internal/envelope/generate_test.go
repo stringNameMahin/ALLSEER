@@ -18,7 +18,7 @@ import (
 // observable is what the shipped BPF object can see on a healthy host.
 var observable = capability.NewCatalog(
 	capability.KindFileRead, capability.KindFileWrite, capability.KindFileCreate,
-	capability.KindFileLink, capability.KindFileRename,
+	capability.KindFileLink, capability.KindFileRename, capability.KindFileDelete, capability.KindFileChmod,
 	capability.KindProcessExec, capability.KindProcessExit, capability.KindNetConnect,
 	capability.KindIPCUnixSock,
 )
@@ -358,7 +358,8 @@ func TestGoToolchainIsPartOfABuild(t *testing.T) {
 }
 
 // Every toolchain finishes a file by renaming it into place. That is granted
-// where the task may write and nowhere else, whichever end leaves it.
+// where the task may write and nowhere else, whichever end leaves it. So are
+// removing files and changing their permissions.
 func TestRenamesAreGrantedWhereTheTaskMayWrite(t *testing.T) {
 	env := generate(t, "run the go tests", "go").Envelope
 	for target, want := range map[string]bool{
@@ -369,12 +370,28 @@ func TestRenamesAreGrantedWhereTheTaskMayWrite(t *testing.T) {
 		"/home/dev/.local/bin/x":             false,
 		"/home/dev/.ssh/id_rsa":              false,
 		"/etc/cron.d/job":                    false,
+		"/home/dev/Documents/thesis.odt":     false,
+		"/home/dev/other/main.go":            false,
 	} {
-		for _, kind := range []capability.Kind{capability.KindFileRename, capability.KindFileLink} {
+		for _, kind := range []capability.Kind{capability.KindFileRename, capability.KindFileLink,
+			capability.KindFileDelete, capability.KindFileChmod} {
 			if got := verdict(t, env, kind, target) == decision.VerdictWithinEnvelope; got != want {
 				t.Errorf("%s of %s: within the envelope %v, want %v", kind, target, got, want)
 			}
 		}
+	}
+}
+
+// A process can end before anything has said what it was running.
+func TestAProcessMayEndWhateverItWas(t *testing.T) {
+	env := generate(t, "run the go tests", "go").Envelope
+	for _, exe := range []string{"", "/usr/bin/cat", "/home/dev/Downloads/x"} {
+		if got := verdict(t, env, capability.KindProcessExit, exe); got != decision.VerdictWithinEnvelope {
+			t.Errorf("the end of %q is %s", exe, got)
+		}
+	}
+	if got := verdict(t, env, capability.KindProcessExec, "/home/dev/Downloads/x"); got == decision.VerdictWithinEnvelope {
+		t.Error("starting it is within the envelope")
 	}
 }
 

@@ -79,9 +79,11 @@ func (a *approvals) open(dec decision.Decision) {
 var did = map[capability.Kind]string{
 	capability.KindFileRead:    "opened for reading",
 	capability.KindFileWrite:   "opened for writing",
-	capability.KindFileCreate:  "opened for writing",
+	capability.KindFileCreate:  "created or opened for writing",
 	capability.KindFileRename:  "moved",
 	capability.KindFileLink:    "linked to",
+	capability.KindFileDelete:  "deleted",
+	capability.KindFileChmod:   "changed the permissions of",
 	capability.KindProcessExec: "started",
 	capability.KindNetConnect:  "connected to",
 	capability.KindIPCUnixSock: "connected to the local service",
@@ -149,6 +151,10 @@ func aftermath(d decision.Decision) string {
 	switch kind {
 	case capability.KindFileWrite, capability.KindFileCreate, capability.KindFileRename, capability.KindFileLink:
 		return "It had already happened: check that file before anything uses it."
+	case capability.KindFileDelete:
+		return "It had already happened, and other files may have gone with it: restore what you need from a backup or version control."
+	case capability.KindFileChmod:
+		return "It had already happened: check who can read, change or run that file now."
 	case capability.KindFileRead:
 		return "It had already happened: if the file holds a credential, consider replacing it."
 	case capability.KindPrivNamespace:

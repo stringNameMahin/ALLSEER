@@ -287,6 +287,10 @@ var toolCaches = []string{"go/pkg/**", ".npm/**", ".cargo/registry/**", ".cargo/
 var installTargets = []string{"go/bin/**", ".cargo/bin/**", ".cargo/.crates*", ".local/lib/**", ".local/bin/**",
 	".rustup/toolchains/**", ".rustup/tmp/**", ".rustup/downloads/**", ".rustup/update-hashes/**"}
 
+// fileChanges are the ways to change what a directory holds.
+var fileChanges = []capability.Kind{capability.KindFileWrite, capability.KindFileCreate, capability.KindFileLink,
+	capability.KindFileRename, capability.KindFileDelete, capability.KindFileChmod}
+
 // scratchWrites are places outside the workspace that ordinary tools write to:
 // temporary files, terminals, and descriptors a process already holds, which
 // only a process's own are named by.
@@ -334,13 +338,17 @@ func (b *builder) base() {
 	// is a creation of its own, matched on the grant above.
 	b.add(capability.KindFileLink, paths(writes...), "Hard links to files in the workspace, temporary directories and caches.")
 	b.add(capability.KindFileRename, paths(writes...), "Moving files that are in the workspace, temporary directories and caches.")
+	b.add(capability.KindFileDelete, paths(writes...), "Removing files in the workspace, temporary directories and caches.")
+	b.add(capability.KindFileChmod, paths(writes...), "Changing who may use files in the workspace, temporary directories and caches.")
 
 	execs := append([]string{ws}, systemExecs...)
 	execs = append(execs, b.homePaths("go/bin/**", ".local/bin/**", ".cargo/bin/**")...)
 	execs = append(execs, b.homePaths(toolTrees...)...)
 	b.add(capability.KindProcessExec, capability.Selector{Executables: execs},
 		"System and user toolchain binaries, and programs built in the workspace.")
-	b.add(capability.KindProcessExit, capability.Selector{Executables: execs}, "Exit of the same programs.")
+	// Ending is not something to restrict. What started was judged, and the end
+	// of a process too short-lived to be named would be reported as unclear.
+	b.add(capability.KindProcessExit, capability.Selector{}, "Programs may end.")
 
 	b.add(capability.KindIPCUnixSock, paths(append([]string{ws, "/tmp/pymp-*/**"}, systemSockets...)...),
 		"Sockets in the workspace, user lookup and logging. Sockets that start programs elsewhere are excluded.")
@@ -392,8 +400,6 @@ func (b *builder) agent(p *adapter.Profile, resolvers []string) {
 			b.grants = append(b.grants, capability.Grant{Kind: kind, Domain: d, Selector: sel, Rationale: why})
 		}
 	}
-	changes := []capability.Kind{capability.KindFileWrite, capability.KindFileCreate, capability.KindFileLink, capability.KindFileRename}
-
 	var parents []string
 	for _, dir := range b.above() {
 		for _, name := range p.Parents {
@@ -403,17 +409,16 @@ func (b *builder) agent(p *adapter.Profile, resolvers []string) {
 	runs := union(programs, shared)
 	own(capability.KindFileRead, paths(union(union(runs, in(p.Reads)), union(state, parents))...), p.Title+"'s own programs, settings and history.")
 	own(capability.KindProcessExec, capability.Selector{Executables: runs}, p.Title+"'s own programs.")
-	own(capability.KindProcessExit, capability.Selector{Executables: runs}, "Exit of the same programs.")
 	// Without a program to name, these would be open to everything.
 	if len(programs) > 0 {
 		own(capability.KindFileRead, capability.Selector{PathPatterns: signIn, Executables: programs},
 			"The sign-in "+p.Title+" uses, for its own programs only.")
-		for _, k := range changes {
+		for _, k := range fileChanges {
 			own(k, capability.Selector{PathPatterns: union(state, signIn), Executables: programs},
 				"What "+p.Title+" keeps between runs, changed by its own programs only. Changes to its settings are asked about.")
 		}
 	}
-	for _, k := range changes {
+	for _, k := range fileChanges {
 		own(k, paths(shared...), "What "+p.Title+" and the shells it starts write for each other.")
 	}
 	for _, d := range p.Destinations {
@@ -448,8 +453,7 @@ func (b *builder) task(an *intent.Analysis) {
 	switch an.Record.TaskType {
 	case intent.TaskTypeDependencyInstall:
 		if targets := b.homePaths(installTargets...); len(targets) > 0 {
-			for _, k := range []capability.Kind{capability.KindFileWrite, capability.KindFileCreate,
-				capability.KindFileLink, capability.KindFileRename} {
+			for _, k := range fileChanges {
 				b.add(k, paths(targets...), "Installing a tool for the user puts it here.")
 			}
 		}

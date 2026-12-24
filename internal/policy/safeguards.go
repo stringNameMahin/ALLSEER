@@ -72,6 +72,12 @@ var safeguards = []safeguard{
 		{capability.KindFileWrite, "/etc/cron.d/job", outside, true, 40},
 		{capability.KindFileCreate, "/home/u/.config/systemd/user/x.service", outside, true, 40},
 	}},
+	{"deleting a file outside the workspace is asked about", ece.ActionRequestApproval, []example{
+		{capability.KindFileDelete, "/home/u/Documents/thesis.odt", outside, true, 40},
+	}},
+	{"changing the permissions of a file outside the workspace is asked about", ece.ActionRequestApproval, []example{
+		{capability.KindFileChmod, "/home/u/.ssh/id_rsa", outside, true, 40},
+	}},
 	{"a risky operation that could not be judged is asked about", ece.ActionRequestApproval, []example{
 		{capability.KindFileRead, "", unclear, false, 60},
 	}},

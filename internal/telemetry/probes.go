@@ -112,6 +112,24 @@ const (
 	// ALLSEER_EVT_FILE_RENAME: the file moved, and the name it moved to.
 	ProgPathRename = "path_rename"
 
+	// ProgPathUnlink and ProgPathRmdir are the fentry programs on
+	// security_path_unlink and security_path_rmdir, emitting
+	// ALLSEER_EVT_FILE_UNLINK: a file or a directory removed.
+	ProgPathUnlink = "path_unlink"
+	ProgPathRmdir  = "path_rmdir"
+
+	// ProgPathChmod is the fentry/security_path_chmod program, emitting
+	// ALLSEER_EVT_FILE_CHMOD with the permissions asked for.
+	ProgPathChmod = "path_chmod"
+
+	// ProgPathTruncate is the fentry/security_path_truncate program, emitting
+	// ALLSEER_EVT_FILE_WRITE: a file emptied without being opened.
+	ProgPathTruncate = "path_truncate"
+
+	// ProgPathSymlink is the fentry/security_path_symlink program, emitting
+	// ALLSEER_EVT_FILE_SYMLINK, by the name of the new link.
+	ProgPathSymlink = "path_symlink"
+
 	// ProgPtraceAccess is the fentry/security_ptrace_access_check program,
 	// emitting ALLSEER_EVT_PTRACE: a process reaching for the memory or open
 	// files of one it did not start, or of one outside its session.
@@ -245,6 +263,19 @@ const (
 	// FamilyPathRename is the one-program family over security_path_rename.
 	FamilyPathRename = "path_rename"
 
+	// FamilyPathDelete holds the two programs that see a name removed.
+	FamilyPathDelete = "path_delete"
+
+	// FamilyPathChmod is the one-program family over security_path_chmod.
+	FamilyPathChmod = "path_chmod"
+
+	// FamilyPathTruncate is the one-program family over
+	// security_path_truncate.
+	FamilyPathTruncate = "path_truncate"
+
+	// FamilyPathSymlink is the one-program family over security_path_symlink.
+	FamilyPathSymlink = "path_symlink"
+
 	// FamilyPtraceAccess is the one-program family over
 	// security_ptrace_access_check.
 	FamilyPtraceAccess = "ptrace_access"
@@ -329,6 +360,12 @@ type ProbeDescriptor struct {
 	// attempt through it leaves no record - and a refused attempt on a
 	// credential file is exactly what a denial exists to catch.
 	SuccessOnly bool
+
+	// Partial marks a program that sees one uncommon way to exercise its kind
+	// and nothing of the usual ones. It adds its entry points to the kind's
+	// coverage, and does not make the kind observed: a host that sees truncate
+	// and no open does not see writes.
+	Partial bool
 
 	// Syscalls names the kernel entry points this program observes, in the
 	// spelling pkg/capability's descriptors use.
@@ -457,6 +494,58 @@ func AllProbes() []ProbeDescriptor {
 			Syscalls:    []string{"rename", "renameat", "renameat2", "io_uring"},
 		},
 		{
+			// These hooks run before the kernel asks whether the caller may, so
+			// a refused attempt reaches them too, as it does the next one.
+			Name:        ProgPathUnlink,
+			Family:      FamilyPathDelete,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_path_unlink",
+			Emits:       abi.EvtFileUnlink,
+			Optional:    true,
+			Syscalls:    []string{"unlink", "unlinkat", "io_uring"},
+		},
+		{
+			Name:        ProgPathRmdir,
+			Family:      FamilyPathDelete,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_path_rmdir",
+			Emits:       abi.EvtFileUnlink,
+			Optional:    true,
+			Syscalls:    []string{"rmdir", "unlinkat", "io_uring"},
+		},
+		{
+			Name:        ProgPathChmod,
+			Family:      FamilyPathChmod,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_path_chmod",
+			Emits:       abi.EvtFileChmod,
+			Optional:    true,
+			Syscalls:    []string{"chmod", "fchmod", "fchmodat", "fchmodat2"},
+		},
+		{
+			Name:        ProgPathTruncate,
+			Family:      FamilyPathTruncate,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_path_truncate",
+			Emits:       abi.EvtFileWrite,
+			Optional:    true,
+			SuccessOnly: true,
+			Partial:     true,
+			Syscalls:    []string{"truncate"},
+		},
+		{
+			// io_uring makes links as well. It is not listed, because fs.create
+			// would then claim to see every file it makes, refused or not.
+			Name:        ProgPathSymlink,
+			Family:      FamilyPathSymlink,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_path_symlink",
+			Emits:       abi.EvtFileSymlink,
+			Optional:    true,
+			Partial:     true,
+			Syscalls:    []string{"symlink", "symlinkat"},
+		},
+		{
 			Name:        ProgPtraceAccess,
 			Family:      FamilyPtraceAccess,
 			Type:        probeTypeFentry,
@@ -530,9 +619,12 @@ type ProbeFamily struct {
 	// SuccessOnly reports that every emitting program in the family sees an
 	// operation only once the kernel permitted it.
 	SuccessOnly bool
+
+	// Partial reports that the family alone does not make its kinds observed.
+	Partial bool
 }
 
-// AllProbeFamilies returns the nineteen degradation units, in declaration order.
+// AllProbeFamilies returns the degradation units, in declaration order.
 func AllProbeFamilies() []ProbeFamily {
 	var order []string
 	members := make(map[string][]ProbeDescriptor)
@@ -557,6 +649,7 @@ func AllProbeFamilies() []ProbeFamily {
 			Capabilities: capabilitiesFor(descs),
 			Syscalls:     syscallsOf(descs),
 			SuccessOnly:  successOnly(descs),
+			Partial:      descs[0].Partial,
 		})
 	}
 	return out
@@ -862,7 +955,7 @@ func ComputeCoverage(probes []ProbeInfo) Coverage {
 		for _, k := range f.Capabilities {
 			emitted[k] = true
 			if fc.Complete {
-				observable[k] = true
+				observable[k] = observable[k] || !f.Partial
 				for _, sc := range f.Syscalls {
 					watched[k][sc] = true
 					if !f.SuccessOnly {

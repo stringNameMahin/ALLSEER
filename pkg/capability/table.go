@@ -46,21 +46,22 @@ var descriptors = []Descriptor{
 		Domain:           DomainFilesystem,
 		Summary:          "Modify the contents of an existing file.",
 		BaselineSeverity: SeverityMedium,
-		Syscalls:         []string{"open", "openat", "openat2", "creat", "open_by_handle_at", "io_uring", "write", "pwrite64", "writev", "pwritev"},
+		// truncate empties a file as an open with O_TRUNC does.
+		Syscalls: []string{"open", "openat", "openat2", "creat", "open_by_handle_at", "io_uring", "truncate", "write", "pwrite64", "writev", "pwritev"},
 	},
 	{
 		Kind:             KindFileCreate,
 		Domain:           DomainFilesystem,
-		Summary:          "Create a new file or directory.",
+		Summary:          "Create a new file, directory or symbolic link.",
 		BaselineSeverity: SeverityMedium,
-		Syscalls:         []string{"open", "openat", "openat2", "creat", "io_uring", "mkdir", "mkdirat", "mknod", "mknodat"},
+		Syscalls:         []string{"open", "openat", "openat2", "creat", "io_uring", "symlink", "symlinkat", "mkdir", "mkdirat", "mknod", "mknodat"},
 	},
 	{
 		Kind:             KindFileDelete,
 		Domain:           DomainFilesystem,
 		Summary:          "Remove a file or directory.",
 		BaselineSeverity: SeverityHigh,
-		Syscalls:         []string{"unlink", "unlinkat", "rmdir"},
+		Syscalls:         []string{"unlink", "unlinkat", "rmdir", "io_uring"},
 	},
 	{
 		Kind:             KindFileRename,
@@ -88,18 +89,19 @@ var descriptors = []Descriptor{
 	{
 		Kind:             KindFileTruncate,
 		Domain:           DomainFilesystem,
-		Summary:          "Discard part or all of a file's contents in place.",
+		Summary:          "Discard part or all of a file already open for writing.",
 		BaselineSeverity: SeverityHigh,
-		Syscalls:         []string{"truncate", "ftruncate"},
+		Syscalls:         []string{"ftruncate"},
 	},
 	{
-		// The mechanism behind the symlink escape PathMatcher defends against:
-		// a link inside a granted directory can point anywhere on the disk.
+		// Names the file by a path no denial of the first one covers. A
+		// symbolic link does not: whoever follows it reaches the file by its
+		// own name, so making one is fs.create.
 		Kind:             KindFileLink,
 		Domain:           DomainFilesystem,
-		Summary:          "Create a hard or symbolic link.",
+		Summary:          "Give a file a second name (a hard link).",
 		BaselineSeverity: SeverityHigh,
-		Syscalls:         []string{"link", "linkat", "symlink", "symlinkat", "io_uring"},
+		Syscalls:         []string{"link", "linkat", "io_uring"},
 	},
 	{
 		Kind:             KindFileMount,

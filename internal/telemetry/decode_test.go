@@ -207,6 +207,8 @@ func TestEveryEventTypeIsMapped(t *testing.T) {
 		abi.EvtPrivChange: {err: ErrUnsetPrivOp},
 		abi.EvtPtrace:     {kind: capability.KindProcessPtrace, domain: capability.DomainProcess},
 		abi.EvtFileLink:   {kind: capability.KindFileLink, domain: capability.DomainFilesystem},
+		// Judged as the file it makes.
+		abi.EvtFileSymlink: {kind: capability.KindFileCreate, domain: capability.DomainFilesystem},
 	}
 
 	all := abi.AllEventTypes()
@@ -351,7 +353,7 @@ func TestEveryDecodableKindIsInTheCatalog(t *testing.T) {
 // --- filesystem events -----------------------------------------------------------------
 
 func TestDecodeFileEventReadsEveryField(t *testing.T) {
-	raw := newRecord(abi.EvtFileWrite)
+	raw := newRecord(abi.EvtFileOpen)
 	put64(raw, offFileInode, 710120)
 	put64(raw, offFileDevice, 2049)
 	putI64(raw, offFileBytes, 2410)
@@ -422,6 +424,84 @@ func TestReachingIntoAProcessNamesIt(t *testing.T) {
 	want := event.TargetProcess{PID: 4242, StartTime: 77, CgroupID: 9001, Comm: "zsh"}
 	if e.Capability != capability.KindProcessPtrace || e.Target == nil || *e.Target != want {
 		t.Errorf("%s into %+v, want %+v", e.Capability, e.Target, want)
+	}
+}
+
+// A record about one name carries it as the kernel walked it and ends there,
+// because removing a directory tree makes one of these per file.
+func TestNamedRecordsEndWithTheName(t *testing.T) {
+	const at = abi.OffsetEventPayload + abi.OffsetFilePayloadPath
+	record := func(typ abi.EventType, name string, flags abi.PathFlag) []byte {
+		raw := newRecord(typ)
+		put64(raw, offFileInode, 77)
+		put64(raw, offFileDevice, 2049)
+		put32(raw, offFileMode, 0o755)
+		put32(raw, offFilePFlags, uint32(abi.AllseerPathInfo|abi.AllseerPathKernel|flags))
+		putStr(raw, offFilePath, name)
+		return raw[:at+len(name)+1]
+	}
+	long := strings.Repeat("d", abi.PathMax-2) + "/"
+	for typ, kind := range map[abi.EventType]capability.Kind{
+		abi.EvtFileUnlink: capability.KindFileDelete, abi.EvtFileChmod: capability.KindFileChmod,
+		abi.EvtFileWrite: capability.KindFileWrite,
+	} {
+		for name, want := range map[string]event.FilePayload{
+			"b/a/": {Path: "/a/b"},
+			long:   {Path: "/" + strings.TrimSuffix(long, "/")},
+		} {
+			want.KernelPath, want.Inode, want.Device, want.Mode = true, 77, 2049, 0o755
+			raw := record(typ, name, abi.AllseerDirComplete)
+			if e := decode(t, raw); e.Capability != kind || *e.File != want {
+				t.Errorf("%s of %d bytes = %s %+v, want %s %+v", typ, len(raw), e.Capability, e.File, kind, want)
+			}
+		}
+		for _, flags := range []abi.PathFlag{0, abi.AllseerDirTruncated, abi.AllseerDirUnavailable,
+			abi.AllseerDirComplete | abi.AllseerDirDeleted} {
+			if e := decode(t, record(typ, "b/a/", flags)); e.File.Path != "" || !e.File.Truncated {
+				t.Errorf("%s with an unfinished name (flags %d) = %+v, want no name", typ, flags, e.File)
+			}
+		}
+		full := newRecord(typ)
+		put32(full, offFilePFlags, uint32(abi.AllseerDirComplete))
+		fill(full, offFilePath, abi.PathMax)
+		if e := decode(t, full); e.File.Path != "" || !e.File.Truncated {
+			t.Errorf("%s with a name that does not end = %+v, want no name", typ, e.File)
+		}
+		// Whatever does not end with its name is a record cut short.
+		whole := record(typ, "b/a/", abi.AllseerDirComplete)
+		for _, raw := range [][]byte{whole[:len(whole)-1], whole[:at], newRecord(typ)[:at+abi.PathMax+1]} {
+			if _, err := NewDecoder().Decode(raw); !errors.Is(err, abi.ErrShortRecord) {
+				t.Errorf("%s cut to %d bytes: %v, want it refused", typ, len(raw), err)
+			}
+		}
+	}
+	for _, typ := range []abi.EventType{abi.EvtFileOpen, abi.EvtFileRename, abi.EvtProcExec, abi.EvtFileSymlink} {
+		if _, err := NewDecoder().Decode(record(typ, "b/a/", abi.AllseerDirComplete)); !errors.Is(err, abi.ErrShortRecord) {
+			t.Errorf("%s is accepted without its end: %v", typ, err)
+		}
+	}
+}
+
+// A symbolic link is judged as the file it makes. What it points at is kept as
+// it was given.
+func TestSymlinkRecordsNameTheLink(t *testing.T) {
+	raw := newRecord(abi.EvtFileSymlink)
+	at := abi.OffsetEventPayload
+	put32(raw, at+abi.OffsetLinkPayloadSrcFlags, uint32(abi.AllseerPathInfo))
+	putStr(raw, at+abi.OffsetLinkPayloadSrc, "../../ws/job")
+	put32(raw, at+abi.OffsetLinkPayloadDstFlags, uint32(abi.AllseerDirComplete))
+	putStr(raw, at+abi.OffsetLinkPayloadDst, "x.desktop/autostart/")
+	e := decode(t, raw)
+	if e.Capability != capability.KindFileCreate || e.File.Path != "/autostart/x.desktop" || e.File.LinkTarget != "../../ws/job" ||
+		!e.File.KernelPath || e.File.Truncated {
+		t.Errorf("symlink = %s %+v", e.Capability, e.File)
+	}
+	if e.File.OpenedReadable() || e.File.Flags != openWriteCreate {
+		t.Errorf("a new link has flags %#x, want those of a file being made", e.File.Flags)
+	}
+	put32(raw, at+abi.OffsetLinkPayloadDstFlags, uint32(abi.AllseerDirTruncated))
+	if e := decode(t, raw); e.File.Path != "" || !e.File.Truncated {
+		t.Errorf("symlink with an unfinished name = %+v, want no name", e.File)
 	}
 }
 
@@ -960,7 +1040,7 @@ func TestDecodeRefusesTheWrongSize(t *testing.T) {
 // An event type outside the enum means the loaded object is newer than this
 // binary. That is layout drift, and the value is reported rather than hidden.
 func TestDecodeRefusesUnknownEventType(t *testing.T) {
-	for _, typ := range []uint32{14, 15, 99, math.MaxUint32} {
+	for _, typ := range []uint32{15, 16, 99, math.MaxUint32} {
 		raw := newRecord(abi.EventType(typ))
 		e, err := NewDecoder().Decode(raw)
 		if !errors.Is(err, ErrUnknownEventType) {
@@ -1886,23 +1966,6 @@ func TestDecodeRefusesUnterminatedStrings(t *testing.T) {
 				return raw
 			},
 		},
-	}
-
-	// Every remaining file type, so no path-carrying type is left able to
-	// accept a truncated path because its case was written separately.
-	for _, typ := range []abi.EventType{abi.EvtFileWrite, abi.EvtFileUnlink, abi.EvtFileChmod} {
-		cases = append(cases, struct {
-			name  string
-			field string
-			build func() []byte
-		}{
-			name: typ.String(), field: "file.path",
-			build: func() []byte {
-				raw := newRecord(typ)
-				fill(raw, offFilePath, abi.PathMax)
-				return raw
-			},
-		})
 	}
 
 	for _, tc := range cases {

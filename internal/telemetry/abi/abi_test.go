@@ -194,7 +194,7 @@ func TestABIVersionIsAValueNotABound(t *testing.T) {
 			"version 7 raised ALLSEER_PATH_MAX from 256 to 1024, which moves every field after a path, "+
 			"version 8 gave a rename the link payload and that payload longer names, "+
 			"version 9 gave a connect the name of the unix socket it reached and added PATH_PSEUDO, "+
-			"version 10 gave a ptrace record the process it reaches into, "+
+			"version 10 gave a ptrace record the process it reaches into and ends a record about one name with it, "+
 			"and the number changes only when the bytes on the wire change or change meaning", ABIVersion)
 	}
 
@@ -272,6 +272,8 @@ func TestEventTypeEnum(t *testing.T) {
 		EvtPrivChange: {11, "ALLSEER_EVT_PRIV_CHANGE"},
 		EvtPtrace:     {12, "ALLSEER_EVT_PTRACE"},
 		EvtFileLink:   {13, "ALLSEER_EVT_FILE_LINK"},
+
+		EvtFileSymlink: {14, "ALLSEER_EVT_FILE_SYMLINK"},
 	}
 
 	all := AllEventTypes()
