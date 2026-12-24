@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/stringNameMahin/ALLSEER/internal/ipc"
+	"github.com/stringNameMahin/ALLSEER/pkg/capability"
+	"github.com/stringNameMahin/ALLSEER/pkg/ece"
 )
 
 // Only words count as an answer, so a line meant for the agent decides nothing.
@@ -94,5 +97,30 @@ func TestLaunchWithoutATask(t *testing.T) {
 	}
 	if code := run(append(args, "--prompt-file", empty, "--", tool, out)); code != exitNotLaunched {
 		t.Errorf("an empty prompt file: exit %d, want %d", code, exitNotLaunched)
+	}
+}
+
+// The person approving sees why each thing is expected, and what reaches a
+// credential even when the list is left out.
+func TestTheApproverSeesTheReasons(t *testing.T) {
+	r := &ipc.CreateSessionResponse{SessionID: "s-1", Warnings: []string{"this task may use your SSH keys"},
+		Envelope: &ece.Envelope{
+			Grants: []capability.Grant{{Kind: capability.KindFileRead, Rationale: "private keys, for ssh only",
+				Selector: capability.Selector{PathPatterns: []string{"/home/u/.ssh/id_*"}, Executables: []string{"/usr/bin/ssh"}}}},
+			Denials: []capability.Grant{{Kind: capability.KindFileRead, Rationale: "never part of a task",
+				Selector: capability.Selector{PathPatterns: []string{"/etc/shadow"}}}},
+		}}
+	list := []string{"private keys, for ssh only", "/home/u/.ssh/id_*; only by /usr/bin/ssh", "never part of a task", "/etc/shadow"}
+	for _, quiet := range []bool{false, true} {
+		var out bytes.Buffer
+		printEnvelope(&out, r, nil, quiet)
+		for _, want := range list {
+			if strings.Contains(out.String(), want) == quiet {
+				t.Errorf("quiet %v: %q shown is %v\n%s", quiet, want, !quiet, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), "WARNING: this task may use your SSH keys") {
+			t.Errorf("quiet %v leaves out the warning", quiet)
+		}
 	}
 }

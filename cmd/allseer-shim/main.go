@@ -15,6 +15,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -148,7 +149,7 @@ func run(args []string) int {
 	sid := resp.SessionID
 	abandon := func(why string) { cancelSession(client, sid, why) }
 	extra := missingFrom(os.Environ(), resp.Environment)
-	printEnvelope(resp, extra, *quiet)
+	printEnvelope(os.Stderr, resp, extra, *quiet)
 
 	if resp.RequiresApproval {
 		ok := *yes
@@ -531,9 +532,8 @@ func missingFrom(environ []string, want map[string]string) []string {
 	return out
 }
 
-func printEnvelope(r *ipc.CreateSessionResponse, extra []string, quiet bool) {
+func printEnvelope(w io.Writer, r *ipc.CreateSessionResponse, extra []string, quiet bool) {
 	env := r.Envelope
-	w := os.Stderr
 	fmt.Fprintf(w, "[allseer] session %s\n", r.SessionID)
 	if env.Intent.TaskType == intent.TaskTypeInteractive {
 		fmt.Fprintf(w, "[allseer] %s\n", env.Intent.Summary)
@@ -553,10 +553,10 @@ func printEnvelope(r *ipc.CreateSessionResponse, extra []string, quiet bool) {
 	if !quiet {
 		fmt.Fprintf(w, "[allseer] expected capabilities (workspace %s):\n", env.Constraints.WorkspaceRoot)
 		for _, g := range env.Grants {
-			fmt.Fprintf(w, "[allseer]   + %-13s %s\n", g.Kind, selector(g))
+			fmt.Fprintf(w, "[allseer]   + %-13s %s\n[allseer]       %s\n", g.Kind, g.Rationale, selector(g))
 		}
 		for _, g := range env.Denials {
-			fmt.Fprintf(w, "[allseer]   - %-13s %s\n", g.Kind, selector(g))
+			fmt.Fprintf(w, "[allseer]   - %-13s %s\n[allseer]       %s\n", g.Kind, g.Rationale, selector(g))
 		}
 	}
 	for _, warn := range r.Warnings {

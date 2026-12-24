@@ -385,13 +385,8 @@ func hasSourceExt(tok string) bool {
 func networkHints(p string, req Request) []string {
 	var out []string
 	for _, tok := range strings.Fields(p) {
-		tok = strings.Trim(tok, "\"'(),;:")
-		tok = strings.TrimPrefix(strings.TrimPrefix(tok, "https://"), "http://")
-		if i := strings.Index(tok, "/"); i > 0 {
-			tok = tok[:i]
-		}
-		if looksLikeHost(tok) {
-			out = append(out, tok)
+		if h := hostIn(tok); h != "" {
+			out = append(out, h)
 		}
 	}
 
@@ -408,14 +403,37 @@ func networkHints(p string, req Request) []string {
 	return out
 }
 
-// looksLikeHost is a deliberately narrow test: a dotted token whose last label
+// hostIn returns the host a word of the prompt names, or "". Only the host is
+// taken: a user name and password in front of it would otherwise end up in the
+// envelope and the audit log.
+func hostIn(tok string) string {
+	tok = strings.Trim(tok, "\"'`<>()[]{},;:.!?")
+	_, rest, url := strings.Cut(tok, "://")
+	if url {
+		tok = rest
+	}
+	if i := strings.IndexAny(tok, "/?#\\"); i >= 0 {
+		tok = tok[:i]
+	}
+	at := strings.LastIndex(tok, "@")
+	host, _, port := strings.Cut(tok[at+1:], ":")
+	// git@host:path names a host. An e-mail address does not.
+	if at >= 0 && !url && !port || !looksLikeHost(host) {
+		return ""
+	}
+	return host
+}
+
+// looksLikeHost is a deliberately narrow test: a dotted name whose last label
 // is alphabetic. It is meant to catch github.com, not to parse a URL.
 func looksLikeHost(tok string) bool {
-	if !strings.Contains(tok, ".") || strings.HasPrefix(tok, ".") || strings.HasSuffix(tok, ".") {
+	if !strings.Contains(tok, ".") || strings.HasPrefix(tok, ".") || strings.HasSuffix(tok, ".") || hasSourceExt(tok) {
 		return false
 	}
-	if hasSourceExt(tok) || strings.Contains(tok, "/") {
-		return false
+	for _, r := range tok {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-') {
+			return false
+		}
 	}
 	labels := strings.Split(tok, ".")
 	last := labels[len(labels)-1]

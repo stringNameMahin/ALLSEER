@@ -256,3 +256,29 @@ func TestClassifierAgreesWithAnalyzer(t *testing.T) {
 		t.Errorf("Classify(empty) error = %v, want ErrEmptyPrompt", err)
 	}
 }
+
+// Only the host of an address is taken from a prompt. What stands in front of
+// it may be a password, and hosts are sealed into the envelope and audited.
+func TestHostsAreTakenWithoutTheirCredentials(t *testing.T) {
+	for tok, want := range map[string]string{
+		"https://alice:hunter2@github.com/acme/x.git":  "github.com",
+		"https://hunter2@github.com/acme/x.git":        "github.com",
+		"https://a.b:c.d@evil.example@github.com/x":    "github.com",
+		"https://alice:hunter2.example/x@github.com":   "",
+		"git@github.com:acme/x.git":                    "github.com",
+		"ssh://git@git.example.com:2222/x.git":         "git.example.com",
+		"http://example.com:8080/a?token=hunter2.test": "example.com",
+		"https://example.com?key=hunter2.test":         "example.com",
+		"(github.com).":                                "github.com",
+		"<https://pkg.example.org>":                    "pkg.example.org",
+		"alice@example.com":                            "",
+		"alice:hunter2.example":                        "",
+		"key=abc.def":                                  "",
+		"main.go":                                      "",
+		"..":                                           "",
+	} {
+		if got := hostIn(tok); got != want {
+			t.Errorf("hostIn(%q) = %q, want %q", tok, got, want)
+		}
+	}
+}

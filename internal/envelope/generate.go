@@ -143,7 +143,7 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	b.ownServers()
 	b.denials(an)
 
-	res := &Result{}
+	res := &Result{Warnings: b.warnings}
 	var grants []capability.Grant
 	for _, gr := range b.grants {
 		if g.forbidden(gr.Kind) {
@@ -208,12 +208,15 @@ type builder struct {
 	grants   []capability.Grant
 	denials_ []capability.Grant
 	resolves bool
+	warnings []string
 }
 
+// add grants kind, joining a grant given for the same reason. One given for
+// another stays apart, so that whoever approves the envelope sees both reasons.
 func (b *builder) add(kind capability.Kind, sel capability.Selector, why string) {
 	d, _ := capability.DomainOf(kind)
 	for i := range b.grants {
-		if b.grants[i].Kind == kind && sameDims(b.grants[i].Selector, sel) {
+		if b.grants[i].Kind == kind && b.grants[i].Rationale == why && sameDims(b.grants[i].Selector, sel) {
 			b.grants[i].Selector.PathPatterns = union(b.grants[i].Selector.PathPatterns, sel.PathPatterns)
 			b.grants[i].Selector.Hosts = union(b.grants[i].Selector.Hosts, sel.Hosts)
 			b.grants[i].Selector.Executables = union(b.grants[i].Selector.Executables, sel.Executables)
@@ -438,11 +441,15 @@ func (b *builder) task(an *intent.Analysis) {
 		}
 	case intent.TaskTypeGitOperation:
 		if an.RequiresNetwork {
-			if ssh := b.homePaths(".ssh/**"); len(ssh) > 0 {
-				b.add(capability.KindFileRead, paths(ssh...),
-					"Git over SSH reads keys and known_hosts. Review: this grants credential access.")
+			if keys := b.homePaths(append([]string{".ssh/[!ck]*[!b]"}, sshKeys...)...); len(keys) > 0 {
+				b.add(capability.KindFileRead, paths(b.homePaths(".ssh/config", ".ssh/config.d/**", ".ssh/*.pub")...),
+					"SSH settings and public keys, for git over SSH.")
+				b.add(capability.KindFileRead, capability.Selector{PathPatterns: keys, Executables: sshPrograms},
+					"Credential access: private SSH keys, for git over SSH. Only the SSH programs may read them.")
 				b.add(capability.KindIPCUnixSock, paths(append(b.homePaths(".ssh/agent/**"), agentSockets...)...),
-					"Git over SSH signs with the user's SSH agent. Review: this grants use of its keys.")
+					"Credential access: signing with the SSH agent, for git over SSH.")
+				b.warnings = append(b.warnings, "this task may use your SSH keys: ssh may read the private keys in "+
+					b.home+"/.ssh, and programs in the session may sign with your SSH agent while it runs")
 			}
 		}
 	}
@@ -488,6 +495,10 @@ func (b *builder) ownServers() {
 // A name ending in b is left out, so that a public key (.pub) is.
 var sshKeys = []string{".ssh/**/id_*[!b]", ".ssh/**/*_key", ".ssh/**/*_rsa", ".ssh/**/*_dsa", ".ssh/**/*_ecdsa",
 	".ssh/**/*_ed25519", ".ssh/**/*.pem", ".ssh/**/*.key", ".ssh/**/*.ppk", ".ssh/identity"}
+
+// sshPrograms are what reads those keys when git talks to a server or signs.
+var sshPrograms = []string{"/usr/bin/ssh", "/usr/bin/ssh-add", "/usr/bin/ssh-keygen",
+	"/usr/local/bin/ssh", "/usr/local/bin/ssh-add", "/usr/local/bin/ssh-keygen"}
 
 // gitHooks are the names git runs. The *.sample files it puts beside them in
 // every new repository never run.

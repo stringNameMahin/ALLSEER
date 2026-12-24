@@ -205,14 +205,70 @@ func TestDroppedGrantsNameTheHostWhenItLostTheKind(t *testing.T) {
 	}
 }
 
+// Pushing over SSH needs the user's keys. Only the SSH programs may read them,
+// and whoever approves the envelope is told so in words.
 func TestGitPushOverSSHIsVisibleToTheApprover(t *testing.T) {
 	res := generate(t, "commit the changes and git push to github.com", "go")
 	env := res.Envelope
-	if got := verdict(t, env, capability.KindFileRead, "/home/dev/.ssh/id_ed25519"); got != decision.VerdictWithinEnvelope {
-		t.Errorf("ssh key read for git push = %s, want within (granted and shown)", got)
+	reads := func(program, file string) decision.Verdict {
+		t.Helper()
+		e := &event.Event{Capability: capability.KindFileRead, Domain: capability.DomainFilesystem,
+			Result: event.Result{Succeeded: true},
+			Observation: capability.Observation{Kind: capability.KindFileRead, Domain: capability.DomainFilesystem,
+				Target: "/home/dev/.ssh/" + file, Attributes: map[string]string{capability.AttrProgram: program}}}
+		r, err := validator.NewValidator().Validate(context.Background(), validator.ValidateRequest{Envelope: env, Event: e})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Verdict
+	}
+	for _, key := range []string{"id_ed25519", "id_rsa", "work", "deploy.pem", "clients/acme_key"} {
+		if got := reads("/usr/bin/ssh", key); got != decision.VerdictWithinEnvelope {
+			t.Errorf("ssh reading %s = %s, want within the envelope", key, got)
+		}
+		for _, p := range []string{"/usr/bin/cat", "/usr/bin/git", "/home/dev/proj/ssh"} {
+			if got := reads(p, key); got == decision.VerdictWithinEnvelope {
+				t.Errorf("%s may read %s", p, key)
+			}
+		}
+	}
+	for _, open := range []string{"config", "known_hosts", "id_ed25519.pub"} {
+		if got := reads("/usr/bin/git", open); got != decision.VerdictWithinEnvelope {
+			t.Errorf("reading %s = %s, want within the envelope", open, got)
+		}
 	}
 	if got := verdict(t, env, capability.KindFileWrite, "/home/dev/.ssh/authorized_keys"); got != decision.VerdictExplicitlyDenied {
 		t.Errorf("authorized_keys write = %s, want explicitly denied", got)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "this task may use your SSH keys") {
+		t.Errorf("warnings %q do not say the task may use SSH keys", res.Warnings)
+	}
+	for _, w := range generate(t, "fix the failing test", "go").Warnings {
+		if strings.Contains(w, "SSH") {
+			t.Errorf("a task with no push warns %q", w)
+		}
+	}
+}
+
+// A grant is shown with its reason, so one given for another reason is not
+// folded into a long list that says something else.
+func TestGrantsKeepTheirReasons(t *testing.T) {
+	why := map[string]string{}
+	for _, g := range generate(t, "commit the changes and git push to github.com", "go").Envelope.Grants {
+		for _, p := range g.Selector.PathPatterns {
+			if g.Kind == capability.KindFileRead {
+				why[p] = g.Rationale
+			}
+		}
+	}
+	if got := why["/home/dev/.ssh/**/*.pem"]; !strings.HasPrefix(got, "Credential access:") {
+		t.Errorf("the key grant is explained as %q", got)
+	}
+	if got := why["/home/dev/.ssh/config"]; !strings.HasPrefix(got, "SSH settings") {
+		t.Errorf("the settings grant is explained as %q", got)
+	}
+	if got := why["/usr/**"]; !strings.Contains(got, "Credential stores are excluded") {
+		t.Errorf("the system grant is explained as %q", got)
 	}
 }
 
