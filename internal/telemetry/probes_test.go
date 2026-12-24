@@ -68,7 +68,7 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 		ProgProcExec, ProgProcExit,
 		ProgOpenatEnter, ProgOpenatExit,
 		ProgConnectEnter, ProgConnectExit,
-		ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename,
+		ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename, ProgPtraceAccess,
 	}, ProgPrivPairs()...)
 
 	got := make(map[string]bool)
@@ -89,22 +89,22 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 	}
 }
 
-// Thirty-three programs: the twenty-six tracepoint programs, the fentry/fexit
+// Thirty-four programs: the twenty-six tracepoint programs, the fentry/fexit
 // pair on do_sys_openat2, and the fentry hooks on security_file_open,
-// security_socket_connect, security_unix_stream_connect, security_path_link and
-// security_path_rename.
-func TestProbeTableIsThirtyThreePrograms(t *testing.T) {
-	if n := len(AllProbes()); n != 33 {
-		t.Errorf("AllProbes() = %d programs, want 33", n)
+// security_socket_connect, security_unix_stream_connect, security_path_link,
+// security_path_rename and security_ptrace_access_check.
+func TestProbeTableIsThirtyFourPrograms(t *testing.T) {
+	if n := len(AllProbes()); n != 34 {
+		t.Errorf("AllProbes() = %d programs, want 34", n)
 	}
 }
 
-// Twenty degradation units, never thirty-three. Two sched singletons,
-// thirteen enter/exit pairs and five fentry singletons.
-func TestProbeFamiliesAreTwentyUnits(t *testing.T) {
+// Twenty-one degradation units, never thirty-four. Two sched singletons,
+// thirteen enter/exit pairs and six fentry singletons.
+func TestProbeFamiliesAreTwentyOneUnits(t *testing.T) {
 	families := AllProbeFamilies()
-	if len(families) != 20 {
-		t.Fatalf("AllProbeFamilies() = %d units, want 20", len(families))
+	if len(families) != 21 {
+		t.Fatalf("AllProbeFamilies() = %d units, want 21", len(families))
 	}
 
 	singletons, pairs := 0, 0
@@ -118,8 +118,8 @@ func TestProbeFamiliesAreTwentyUnits(t *testing.T) {
 			t.Errorf("family %q has %d programs, want 1 or 2", f.Name, len(f.Programs))
 		}
 	}
-	if singletons != 7 {
-		t.Errorf("%d singleton families, want 7", singletons)
+	if singletons != 8 {
+		t.Errorf("%d singleton families, want 8", singletons)
 	}
 	if pairs != 13 {
 		t.Errorf("%d paired families, want 13", pairs)
@@ -382,12 +382,12 @@ func TestEveryOpenEntryPointIsWatchedWhenFullyAttached(t *testing.T) {
 	}
 }
 
-// Exactly five programs may be dropped at load time, and they are the fentry
+// Exactly six programs may be dropped at load time, and they are the fentry
 // hooks. Anything else in this list would mean a tracepoint program could
 // vanish without the floor check or a family noticing.
 func TestOptionalProgramsAreTheFentryHooksOnly(t *testing.T) {
 	opt := OptionalPrograms()
-	if want := []string{ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename}; !slices.Equal(opt, want) {
+	if want := []string{ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename, ProgPtraceAccess}; !slices.Equal(opt, want) {
 		t.Fatalf("OptionalPrograms() = %v, want only %v", opt, want)
 	}
 	for _, d := range AllProbes() {
@@ -612,8 +612,8 @@ func TestCoverageRoundTripsThroughJSON(t *testing.T) {
 		t.Errorf("Unobservable = %d kinds after round trip, want %d",
 			len(back.Unobservable), len(cov.Unobservable))
 	}
-	if len(back.Probes) != 33 {
-		t.Errorf("Probes = %d after round trip, want 33", len(back.Probes))
+	if len(back.Probes) != 34 {
+		t.Errorf("Probes = %d after round trip, want 34", len(back.Probes))
 	}
 
 	var missing []string
@@ -711,7 +711,7 @@ func TestBugReportFlagsAFloorBreach(t *testing.T) {
 func TestBugReportOnAHealthyLoadReportsNoFailures(t *testing.T) {
 	report := ComputeCoverage(allAttached()).BugReport()
 
-	if !strings.Contains(report, "All 20 probe families attached.") {
+	if !strings.Contains(report, "All 21 probe families attached.") {
 		t.Errorf("healthy report does not say so\n\n%s", report)
 	}
 	if strings.Contains(report, "Attach failures:") {

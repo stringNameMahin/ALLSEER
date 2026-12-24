@@ -180,6 +180,7 @@ func TestSummariesCoverEveryKindOfOperation(t *testing.T) {
 		{`fs.delete on "/a"`, `used fs.delete on "/a".`, "does not undo it"},
 		{`process.exec on "/bin/x"`, `started "/bin/x".`, "does not undo it"},
 		{`ipc.unixsocket on "/run/x"`, `connected to the local service "/run/x".`, "may have been sent"},
+		{`process.ptrace on "/usr/bin/zsh"`, `reached into the running program "/usr/bin/zsh".`, "close and restart it"},
 		{`fs.read on ""`, "opened for reading something that could not be named.", "consider replacing it"},
 		{"", "did something that could not be named.", "does not undo it"},
 	} {

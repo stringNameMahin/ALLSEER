@@ -184,8 +184,8 @@ func TestLayoutMatchesHandComputedExpectations(t *testing.T) {
 // the distinction is load-bearing: a reader who takes ABIVersion for a bound has
 // misread the contract as badly as one who takes PathMax for a version.
 func TestABIVersionIsAValueNotABound(t *testing.T) {
-	if ABIVersion != 9 {
-		t.Errorf("ABIVersion = %d, want 9; version 1 was the first numbered layout, version 2 "+
+	if ABIVersion != 10 {
+		t.Errorf("ABIVersion = %d, want 10; version 1 was the first numbered layout, version 2 "+
 			"reshaped struct allseer_priv_payload, version 3 added the openat directory capture, "+
 			"version 4 added PATH_LATE, which a version 3 reader would take for an entry-time path, "+
 			"version 5 turned the header's padding into `flags` and added PATH_KERNEL, so a version "+
@@ -194,6 +194,7 @@ func TestABIVersionIsAValueNotABound(t *testing.T) {
 			"version 7 raised ALLSEER_PATH_MAX from 256 to 1024, which moves every field after a path, "+
 			"version 8 gave a rename the link payload and that payload longer names, "+
 			"version 9 gave a connect the name of the unix socket it reached and added PATH_PSEUDO, "+
+			"version 10 gave a ptrace record the process it reaches into, "+
 			"and the number changes only when the bytes on the wire change or change meaning", ABIVersion)
 	}
 

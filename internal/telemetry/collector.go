@@ -145,7 +145,7 @@ func NewLiveCollector(cfg Config, opts CollectorOptions) (*LiveCollector, error)
 	enr := opts.Enrichers
 	if enr == nil {
 		paths := &PathEnricher{}
-		enr = []Enricher{paths, &ExecEnricher{Paths: paths}, &LoopbackEnricher{}}
+		enr = []Enricher{paths, &ExecEnricher{Paths: paths}, &TargetEnricher{}, &LoopbackEnricher{}}
 	}
 	tr := opts.Tracker
 	if tr == nil {

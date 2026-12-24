@@ -79,7 +79,7 @@
  * which a per-CPU perf ring does not, and pkg/event.Event.Sequence is defined
  * as giving "a total order when timestamps collide". It also allows reserving
  * space and writing the record in place, which this record shape requires
- * rather than merely prefers — struct allseer_event is 856 bytes against a
+ * rather than merely prefers — struct allseer_event is larger than the
  * 512-byte eBPF stack, so a probe cannot build one on the stack and copy it
  * out. internal/telemetry/abi asserts that size relationship precisely so this
  * conclusion is revisited if the record ever shrinks past it.
@@ -2156,6 +2156,102 @@ int BPF_PROG(path_rename, const struct path *old_dir, struct dentry *old_dentry,
 {
 	return report_two_names(ALLSEER_EVT_FILE_RENAME, old_dentry, new_dir, new_dentry,
 				flags & ALLSEER_RENAME_EXCHANGE ? ALLSEER_PATH_EXCHANGED : 0);
+}
+
+/* PTRACE_MODE_ATTACH, from include/linux/ptrace.h. */
+#define ALLSEER_PTRACE_MODE_ATTACH  0x02
+
+/* How far up the family tree own_child looks. A process deeper than this below
+ * the one tracing it is reported, which asks a question too many and hides
+ * nothing. */
+#define ALLSEER_MAX_ANCESTORS  32
+
+/* own_child reports whether task was started by the process tgid, or by
+ * something that process started. */
+static __always_inline int own_child(struct task_struct *task, __u32 tgid)
+{
+	for (int i = 0; i < ALLSEER_MAX_ANCESTORS; i++) {
+		__u32 up;
+
+		task = BPF_CORE_READ(task, real_parent);
+		up = BPF_CORE_READ(task, tgid);
+		if (up == tgid)
+			return 1;
+		if (up <= 1)
+			return 0;
+	}
+	return 0;
+}
+
+/* ptrace_access: fentry on security_ptrace_access_check, which the kernel asks
+ * before one process may read or write another's memory, control it or copy its
+ * open files. ptrace(2), process_vm_readv(2), process_vm_writev(2),
+ * pidfd_getfd(2) and opening /proc/<pid>/mem all reach it.
+ *
+ * It is how a program acts through one the session does not contain: code
+ * written into the user's shell runs outside the session's cgroup, where no
+ * probe here looks.
+ *
+ * Asking only to read what /proc shows (PTRACE_MODE_READ) is not reported: ps
+ * does it for every process. Neither is a process in the session tracing what
+ * it started itself, which is how debuggers and strace run a program, nor one
+ * that shares the other's memory already, as a leak checker's helper thread
+ * does. PTRACE_TRACEME takes another hook, and offers only the caller.
+ *
+ * The kernel has compared the two users before this and has not asked the
+ * security modules yet, so an attempt they refuse is reported too. */
+SEC("fentry/security_ptrace_access_check")
+int BPF_PROG(ptrace_access, struct task_struct *child, unsigned int mode)
+{
+	allseer_cgroup_id_t cgroup_id;
+	struct allseer_event *e;
+	struct task_struct *task;
+	__u64 pid_tgid, uid_gid, target;
+
+	if (!(mode & ALLSEER_PTRACE_MODE_ATTACH))
+		return 0;
+	cgroup_id = bpf_get_current_cgroup_id();
+	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
+		return 0;
+
+	task = (struct task_struct *)bpf_get_current_task();
+	pid_tgid = bpf_get_current_pid_tgid();
+	target = BPF_CORE_READ(child, cgroups, dfl_cgrp, kn, id);
+	if (target == cgroup_id &&
+	    (BPF_CORE_READ(child, mm) == BPF_CORE_READ(task, mm) || own_child(child, (__u32)(pid_tgid >> 32))))
+		return 0;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		count_ringbuf_drop(cgroup_id);
+		return 0;
+	}
+	e->timestamp = bpf_ktime_get_ns();
+	e->type = ALLSEER_EVT_PTRACE;
+	e->ret = 0;
+	e->version = ALLSEER_ABI_VERSION;
+	e->flags = ALLSEER_EVT_F_OUTCOME_UNKNOWN;
+
+	uid_gid = bpf_get_current_uid_gid();
+	e->proc.cgroup_id = cgroup_id;
+	e->proc.start_time = BPF_CORE_READ(task, group_leader, start_boottime);
+	e->proc.pid = (__u32)(pid_tgid >> 32);
+	e->proc.tid = (__u32)pid_tgid;
+	e->proc.ppid = BPF_CORE_READ(task, real_parent, tgid);
+	e->proc.uid = (__u32)uid_gid;
+	e->proc.gid = (__u32)(uid_gid >> 32);
+	e->proc._pad = 0;
+	bpf_get_current_comm(&e->proc.comm, sizeof(e->proc.comm));
+
+	ALLSEER_CLEAR_PAYLOAD(e);
+	e->payload.ptrace.cgroup_id = target;
+	e->payload.ptrace.start_time = BPF_CORE_READ(child, group_leader, start_boottime);
+	e->payload.ptrace.pid = BPF_CORE_READ(child, tgid);
+	e->payload.ptrace.mode = mode;
+	BPF_CORE_READ_STR_INTO(&e->payload.ptrace.comm, child, group_leader, comm);
+
+	bpf_ringbuf_submit(e, allseer_submit_flags());
+	return 0;
 }
 
 /* --- The privilege pairs -------------------------------------------------------

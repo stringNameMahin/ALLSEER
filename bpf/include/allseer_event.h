@@ -33,7 +33,7 @@
  * size. It does not catch a layout that stayed the same size and changed
  * meaning: a field retyped, two fields swapped, a bound moved from one array to
  * another. Those records decode without complaint into confident nonsense. */
-#define ALLSEER_ABI_VERSION  9
+#define ALLSEER_ABI_VERSION  10
 
 /* Bounded because the verifier rejects unbounded copies. A longer path is
  * truncated, and the user-space enricher must treat truncation as an
@@ -506,6 +506,16 @@ struct allseer_priv_payload {
     __u32 _pad;
 };
 
+/* The process whose memory or open files another one reached for: what an
+ * ALLSEER_EVT_PTRACE record is about. `proc` in the header is the one reaching. */
+struct allseer_ptrace_payload {
+    __u64 cgroup_id;
+    __u64 start_time;
+    __u32 pid;
+    __u32 mode;                        /* PTRACE_MODE_*, as the kernel was asked */
+    char  comm[ALLSEER_COMM_LEN];
+};
+
 /* The record written to the ring buffer.
  *
  * version sits in the fixed header, ahead of proc and the payload union, and
@@ -540,6 +550,7 @@ struct allseer_event {
         struct allseer_exec_payload exec;
         struct allseer_priv_payload priv;
         struct allseer_link_payload link;
+        struct allseer_ptrace_payload ptrace;
     } payload;
 };
 

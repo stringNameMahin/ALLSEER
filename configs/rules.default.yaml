@@ -52,15 +52,17 @@ rules:
 
   - id: debugger-attach
     description: >
-      ptrace against another process. Reading another process's memory is how
-      credentials are stolen from a running agent or from the daemon itself.
+      Reaching into the memory or open files of a running program outside the
+      session, or of one in it that the program did not start itself. Code put
+      into the user's shell runs where nothing is watched, and a running agent's
+      memory holds its sign-in. Asked about, because attaching a debugger to a
+      stuck server is also something a user asks for.
     priority: 980
     enabled: true
     match:
       capabilities: [process.ptrace]
-      verdicts: [outside_envelope, explicitly_denied]
-    action: block
-    terminal: false
+      verdicts: [outside_envelope, grant_exceeded, indeterminate]
+    action: request_approval
 
   # --- Explicit denials always win ------------------------------------------
 

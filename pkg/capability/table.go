@@ -150,7 +150,7 @@ var descriptors = []Descriptor{
 		Domain:           DomainProcess,
 		Summary:          "Attach to another process to inspect or control it.",
 		BaselineSeverity: SeverityCritical,
-		Syscalls:         []string{"ptrace", "process_vm_readv", "process_vm_writev"},
+		Syscalls:         []string{"ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd"},
 	},
 
 	// --- Network ------------------------------------------------------------

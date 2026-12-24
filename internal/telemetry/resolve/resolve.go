@@ -195,17 +195,25 @@ func observeProcess(e *event.Event, obs capability.Observation) (capability.Obse
 		return obs, nil
 	}
 
-	// fork, exit, signal, ptrace. The acting process's binary is the only
-	// resource these name in the current event model.
+	// What reaching into another process acts on is that process's program. One
+	// that could not be looked up is named the way ps does it, which no grant
+	// matches.
+	if e.Capability == capability.KindProcessPtrace && e.Target != nil {
+		obs.Target = e.Target.Executable
+		if obs.Target == "" {
+			obs.Target = "[" + e.Target.Comm + "]"
+		}
+		obs.Attributes = map[string]string{capability.AttrTargetPID: strconv.Itoa(int(e.Target.PID))}
+		return obs, nil
+	}
+
+	// fork, exit, signal. The acting process's binary is the only resource
+	// these name in the current event model.
 	//
 	// For fork and exit that is the right answer: the process is what acted and
-	// what was acted upon. For signal and ptrace it is not — the resource is
-	// the *target* process, which the event carries no field for, so a grant's
-	// Executables constrains who may signal rather than who may be signalled.
-	//
-	// TODO(telemetry): carry the target process of a signal or ptrace on the
-	// event. Until then, an envelope cannot express "may not ptrace the
-	// supervisor", which is the case that matters.
+	// what was acted upon. For signal it is not — the resource is the *target*
+	// process, which that event carries no field for, so a grant's Executables
+	// constrains who may signal rather than who may be signalled.
 	obs.Target = e.Process.Executable
 	return obs, nil
 }

@@ -68,6 +68,7 @@
     "network": { "$ref": "#/$defs/networkPayload" },
     "exec": { "$ref": "#/$defs/execPayload" },
     "privilege": { "$ref": "#/$defs/privPayload" },
+    "target_process": { "$ref": "#/$defs/targetProcess" },
 
     "observation": { "$ref": "#/$defs/observation" },
 
@@ -252,6 +253,20 @@
           "description": "The filename filled the kernel's buffer or could not be read, so it may be a prefix. Never used as a match target.",
           "type": "boolean"
         }
+      }
+    },
+
+    "targetProcess": {
+      "description": "The process whose memory or open files another one reached for.",
+      "type": "object",
+      "required": ["pid"],
+      "additionalProperties": false,
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time": { "type": "integer", "minimum": 0 },
+        "cgroup_id": { "type": "integer", "minimum": 0 },
+        "comm": { "type": "string" },
+        "executable": { "description": "Its program, when it could be looked up.", "type": "string" }
       }
     },
 

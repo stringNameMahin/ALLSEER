@@ -236,6 +236,20 @@ func TestObserveProcess(t *testing.T) {
 	}
 }
 
+// Reaching into a process acts on that process's program, not on the caller's.
+func TestObservePtraceNamesTheProgramReached(t *testing.T) {
+	for exe, want := range map[string]string{"/usr/bin/zsh": "/usr/bin/zsh", "": "[zsh]"} {
+		obs, err := Observe(&event.Event{
+			Capability: capability.KindProcessPtrace,
+			Process:    event.Process{Executable: "/usr/bin/gdb"},
+			Target:     &event.TargetProcess{PID: 4242, Comm: "zsh", Executable: exe},
+		})
+		if err != nil || obs.Target != want || obs.Attributes[capability.AttrTargetPID] != "4242" {
+			t.Errorf("program %q: target %q, attributes %v, %v; want %q", exe, obs.Target, obs.Attributes, err, want)
+		}
+	}
+}
+
 func TestObserveSelectorlessDomains(t *testing.T) {
 	// Exercising the capability is the whole observation.
 	obs, err := Observe(&event.Event{

@@ -250,6 +250,8 @@ func enrich(e *event.Event, s Spec, proc *Proc) {
 		e.File.ResolvedPath = s.File.ResolvedPath
 	case s.Net != nil && e.Network != nil:
 		e.Network.Hostname = s.Net.Hostname
+	case s.Target != nil && e.Target != nil:
+		e.Target.Executable = s.Target.Executable
 	case s.Exec != nil && e.Exec != nil:
 		e.Exec.Interpreter = s.Exec.Interpreter
 		e.Exec.BinaryHash = s.Exec.BinaryHash

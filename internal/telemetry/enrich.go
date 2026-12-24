@@ -409,6 +409,32 @@ func rewriteSelf(path string, pid, tid int32) string {
 	return path
 }
 
+// TargetEnricher names the program of a process another one reached into.
+type TargetEnricher struct{ ProcRoot string }
+
+var _ Enricher = (*TargetEnricher)(nil)
+
+// Name identifies the enricher.
+func (*TargetEnricher) Name() string { return "target" }
+
+// Enrich fills Target.Executable. A program replaced or deleted since has no
+// name to match, and is left out.
+func (x *TargetEnricher) Enrich(_ context.Context, e *event.Event) error {
+	if e == nil || e.Target == nil || e.Target.Executable != "" {
+		return nil
+	}
+	root := x.ProcRoot
+	if root == "" {
+		root = "/proc"
+	}
+	exe, err := os.Readlink(filepath.Join(root, strconv.Itoa(int(e.Target.PID)), "exe"))
+	if err != nil || !filepath.IsAbs(exe) || strings.HasSuffix(exe, deletedSuffix) {
+		return fmt.Errorf("%w: program of pid %d", ErrUnresolvable, e.Target.PID)
+	}
+	e.Target.Executable = exe
+	return nil
+}
+
 // ExecEnricher fills Process.Executable on exec records from /proc/<pid>/exe,
 // falling back to resolving an absolute filename.
 type ExecEnricher struct {

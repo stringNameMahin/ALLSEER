@@ -111,6 +111,11 @@ const (
 	// ProgPathRename is the fentry/security_path_rename program, emitting
 	// ALLSEER_EVT_FILE_RENAME: the file moved, and the name it moved to.
 	ProgPathRename = "path_rename"
+
+	// ProgPtraceAccess is the fentry/security_ptrace_access_check program,
+	// emitting ALLSEER_EVT_PTRACE: a process reaching for the memory or open
+	// files of one it did not start, or of one outside its session.
+	ProgPtraceAccess = "ptrace_access"
 )
 
 // The privilege programs, one enter/exit pair per credential syscall, all
@@ -207,8 +212,8 @@ const (
 
 // Probe families, the unit that loads, attaches and degrades together.
 //
-// Eighteen units rather than thirty-one programs: two sched singletons,
-// thirteen enter/exit pairs and three fentry singletons. A pair shares a
+// Units rather than programs: sched and fentry singletons, and enter/exit
+// pairs. A pair shares a
 // scratch map, so dropping one half leaks the scratch entry and emits nothing
 // at all, which is worse than dropping both.
 const (
@@ -235,6 +240,10 @@ const (
 
 	// FamilyPathRename is the one-program family over security_path_rename.
 	FamilyPathRename = "path_rename"
+
+	// FamilyPtraceAccess is the one-program family over
+	// security_ptrace_access_check.
+	FamilyPtraceAccess = "ptrace_access"
 )
 
 // PrivFamilyFor names the family carrying one credential syscall.
@@ -439,6 +448,17 @@ func AllProbes() []ProbeDescriptor {
 			// mounts, never reaches the hook.
 			SuccessOnly: true,
 			Syscalls:    []string{"rename", "renameat", "renameat2", "io_uring"},
+		},
+		{
+			Name:        ProgPtraceAccess,
+			Family:      FamilyPtraceAccess,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_ptrace_access_check",
+			Emits:       abi.EvtPtrace,
+			Optional:    true,
+			// An attempt on another user's process is refused before the hook.
+			SuccessOnly: true,
+			Syscalls:    []string{"ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd"},
 		},
 	}
 

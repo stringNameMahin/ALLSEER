@@ -133,6 +133,9 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 
 	b := &builder{ws: ws, home: home}
 	b.base()
+	if cat != nil && cat.Observable(capability.KindProcessPtrace) {
+		b.debuggers()
+	}
 	b.task(an)
 	b.network(an, p.Resolvers)
 	b.agent(p.Agent, p.Resolvers)
@@ -324,6 +327,15 @@ func (b *builder) base() {
 
 	b.add(capability.KindIPCUnixSock, paths(append([]string{ws, "/tmp/pymp-*/**"}, systemSockets...)...),
 		"Sockets in the workspace, user lookup and logging. Sockets that start programs elsewhere are excluded.")
+}
+
+// debuggers lets a program open another's memory file. Whose memory it is
+// decides whether that is debugging, a path does not say, and the kernel
+// reports it as process.ptrace unless the program started the other itself. A
+// host without that probe gets no such grant, so opening the file is asked about.
+func (b *builder) debuggers() {
+	b.add(capability.KindFileWrite, paths("/proc/*/mem", "/proc/*/task/*/mem"),
+		"Memory of a program being debugged. Reaching into any other is judged as process.ptrace.")
 }
 
 // above lists the home directory and the directories the workspace is in, each

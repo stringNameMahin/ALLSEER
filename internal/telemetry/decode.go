@@ -347,11 +347,10 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 		e.Network = netPayload(&p, true)
 
 	case abi.EvtPtrace:
-		// process.ptrace, from the type name alone. No union member is
-		// designated, and the record carries no field for the *target* process
-		// — which is the resource a grant would want to constrain. That gap is
-		// already recorded in internal/telemetry/resolve.
+		p := rec.Ptrace()
+		comm, _ := abi.CString(p.Comm[:])
 		e.Capability = capability.KindProcessPtrace
+		e.Target = &event.TargetProcess{PID: int32(p.PID), StartTime: p.StartTime, CgroupID: p.CgroupID, Comm: comm}
 
 	case abi.EvtPrivChange:
 		p := rec.Priv()

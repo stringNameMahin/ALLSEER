@@ -106,6 +106,7 @@ type Event struct {
 	Network *NetworkPayload `json:"network,omitempty"`
 	Exec    *ExecPayload    `json:"exec,omitempty"`
 	Privil  *PrivPayload    `json:"privilege,omitempty"`
+	Target  *TargetProcess  `json:"target_process,omitempty"`
 
 	// --- Enrichment ---------------------------------------------------------
 
@@ -355,6 +356,17 @@ type ExecPayload struct {
 	// Truncated means Filename filled the kernel's buffer or could not be read,
 	// so it may be a prefix and is never used as a match target.
 	Truncated bool `json:"truncated,omitempty"`
+}
+
+// TargetProcess is the process whose memory or open files another reached for.
+type TargetProcess struct {
+	PID       int32  `json:"pid"`
+	StartTime uint64 `json:"start_time,omitempty"`
+	CgroupID  uint64 `json:"cgroup_id,omitempty"`
+	Comm      string `json:"comm,omitempty"`
+
+	// Executable is its program, filled by enrichment.
+	Executable string `json:"executable,omitempty"`
 }
 
 // PrivPayload carries privilege and credential change detail.

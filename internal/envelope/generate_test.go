@@ -153,6 +153,33 @@ func TestUnobservableGrantsAreDroppedAndReported(t *testing.T) {
 	}
 }
 
+// Opening another program's memory file is only left to the ptrace probe where
+// there is one.
+func TestMemoryFilesAreGrantedOnlyWhereReachingInIsObserved(t *testing.T) {
+	an, _ := intent.NewRuleAnalyzer().Analyze(context.Background(), intent.Request{Prompt: "build the project with make"})
+	for name, tc := range map[string]struct {
+		cat  capability.Catalog
+		want decision.Verdict
+	}{
+		"probe attached": {capability.NewCatalog(capability.KindFileWrite, capability.KindFileRead, capability.KindProcessPtrace), decision.VerdictWithinEnvelope},
+		"probe missing":  {observable, decision.VerdictGrantExceeded},
+		"no catalog":     {nil, decision.VerdictGrantExceeded},
+	} {
+		res, err := RuleGenerator{}.Generate(context.Background(), an, tc.cat, Params{WorkspaceRoot: "/w"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{"/proc/7/mem", "/proc/7/task/8/mem"} {
+			if got := verdict(t, res.Envelope, capability.KindFileWrite, p); got != tc.want {
+				t.Errorf("%s: writing %s = %s, want %s", name, p, got, tc.want)
+			}
+		}
+		if got := verdict(t, res.Envelope, capability.KindFileWrite, "/proc/7/oom_score_adj"); got == decision.VerdictWithinEnvelope {
+			t.Errorf("%s: the rest of /proc is writable", name)
+		}
+	}
+}
+
 // A kind the host's telemetry lost is the host's gap, not the build's, and
 // the warning has to say which, or the operator looks for a missing feature.
 func TestDroppedGrantsNameTheHostWhenItLostTheKind(t *testing.T) {

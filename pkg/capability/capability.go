@@ -229,6 +229,9 @@ const (
 	// AttrProgram is the program that touched a file, matched against
 	// Selector.Executables on filesystem grants.
 	AttrProgram = "program"
+
+	// AttrTargetPID is the process another one reached into.
+	AttrTargetPID = "target_pid"
 )
 
 // Catalog is the authoritative registry of known capabilities.

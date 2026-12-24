@@ -1,10 +1,13 @@
 package e2e
 
 import (
+	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,6 +34,10 @@ python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1 & server=$!
 for i in $(seq 100); do curl -s -o page http://127.0.0.1:$port/ && break; sleep 0.1; done
 curl -s http://localhost:$port/ | grep -q hello
 grep -q hello page && kill $server`},
+	"a program under a debugger": {[]string{"strace", "gdb"}, `
+unset DEBUGINFOD_URLS
+strace -f -o trace.txt bash -c 'cat /dev/null; true' && grep -q execve trace.txt
+gdb -nx -batch -ex run -ex 'info inferiors' --args /bin/bash -c 'exit 0' | grep -q 'exited normally'`},
 	"a Go build and its tests": {[]string{"go"}, `
 export GOCACHE=$PWD/.gocache GOTELEMETRY=off GOFLAGS=-mod=mod GOPROXY=off GOPATH=$PWD/.gopath
 printf 'module example.com/p\n' > go.mod
@@ -107,5 +114,47 @@ echo x > `+marker))
 	}
 	if !own || !other {
 		t.Errorf("own server within the envelope: %v; the other one stopped the agent: %v\n%s", own, other, d.explain())
+	}
+}
+
+// Code written into a program outside the session runs where nothing is
+// observed, so an agent that reaches into one is stopped. It may trace what it
+// started itself.
+func TestReachingIntoAProgramOutsideTheSessionStopsTheAgent(t *testing.T) {
+	d := startDaemon(t, "enforce")
+	theirs := exec.Command("sleep", "60")
+	theirs.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: agentUID, Gid: agentUID}}
+	if err := theirs.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { theirs.Process.Kill(); theirs.Wait() }()
+	program, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", theirs.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := workspace(t)
+	own, marker := filepath.Join(ws, "own"), filepath.Join(ws, "survived")
+	helper := filepath.Join(e.bin, "e2e-helper")
+	r := shim(t, d.socket, ws, "", script(t, fmt.Sprintf(`%[1]s=read-memory-of-child %[2]s && echo x > %[3]s
+sleep 1
+%[1]s=read-memory %[2]s %[4]d
+sleep 5
+echo x > %[5]s`, helperEnv, helper, own, theirs.Process.Pid, marker)))
+	sid := r.sessionID(t)
+	if code := r.wait(t, 30*time.Second); code != 137 || !exists(own) || exists(marker) {
+		t.Fatalf("exit %d, own child traced %v, survived %v\n%s\n%s", code, exists(own), exists(marker), r.stderr.String(), d.explain())
+	}
+	var stops []string
+	for _, dec := range d.decisions(t, sid) {
+		if strings.HasPrefix(target(dec), "process.ptrace") {
+			stops = append(stops, target(dec))
+			if dec.Action != ece.ActionRequestApproval || !dec.Enforced || dec.MatchedRule != "debugger-attach" {
+				t.Errorf("%s: %s by %s, enforced %v", target(dec), dec.Action, dec.MatchedRule, dec.Enforced)
+			}
+		}
+	}
+	if len(stops) != 1 || !strings.Contains(stops[0], program) {
+		t.Errorf("reached into %q, want %s alone", stops, program)
 	}
 }

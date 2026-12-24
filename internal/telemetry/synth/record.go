@@ -114,11 +114,11 @@ type Spec struct {
 	Proc *Proc
 
 	// Exactly one of these is set, and which one is decided by Type. A type
-	// that designates no union member — ALLSEER_EVT_PROC_EXIT, ALLSEER_EVT_PTRACE
-	// — takes none.
-	File *File
-	Net  *Net
-	Exec *Exec
+	// that designates no union member — ALLSEER_EVT_PROC_EXIT — takes none.
+	File   *File
+	Net    *Net
+	Exec   *Exec
+	Target *Target
 
 	// Dropped is how many ring buffer records were lost immediately before this
 	// one. It advances the sequence counter and the clock along with the
@@ -157,6 +157,15 @@ type Proc struct {
 	// maintains. They sit here because they describe the same actor.
 	Executable    string
 	AncestryDepth int
+}
+
+// Target is struct allseer_ptrace_payload, plus the program enrichment names.
+type Target struct {
+	PID        int32
+	StartTime  uint64
+	CgroupID   uint64
+	Comm       string
+	Executable string
 }
 
 // File is struct allseer_file_payload, plus the path enrichment resolves.
@@ -320,6 +329,11 @@ func record(s Spec, proc *Proc, timestamp uint64) ([]byte, error) {
 		if err := putExec(raw, s.Exec); err != nil {
 			return nil, err
 		}
+	case s.Target != nil:
+		put32(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadPID, uint32(s.Target.PID))
+		putI64(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadStartTime, int64(s.Target.StartTime))
+		putI64(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadCgroupID, int64(s.Target.CgroupID))
+		copy(raw[abi.OffsetEventPayload+abi.OffsetPtracePayloadComm:][:abi.CommLen-1], s.Target.Comm)
 	}
 
 	return raw, nil
@@ -334,7 +348,7 @@ func record(s Spec, proc *Proc, timestamp uint64) ([]byte, error) {
 // something the spec asked for.
 func (s Spec) check() error {
 	set := 0
-	for _, present := range []bool{s.File != nil, s.Net != nil, s.Exec != nil} {
+	for _, present := range []bool{s.File != nil, s.Net != nil, s.Exec != nil, s.Target != nil} {
 		if present {
 			set++
 		}
@@ -377,10 +391,15 @@ func (s Spec) check() error {
 				"carry it", ErrPayloadMismatch, abi.EvtNetSend, s.Type)
 		}
 
+	case abi.EvtPtrace:
+		if s.Target == nil {
+			return fmt.Errorf("%w: %s carries struct allseer_ptrace_payload and the spec has none",
+				ErrPayloadMismatch, s.Type)
+		}
+
 	default:
 		// Every remaining type designates no union member this generator can
-		// fill: ALLSEER_EVT_PROC_EXIT and ALLSEER_EVT_PTRACE by the header,
-		// ALLSEER_EVT_UNKNOWN because the decoder refuses it, and an undeclared
+		// fill: ALLSEER_EVT_PROC_EXIT by the header, ALLSEER_EVT_UNKNOWN because the decoder refuses it, and an undeclared
 		// value because this build knows nothing about it. A payload on any of
 		// them is a payload nothing would read.
 		//

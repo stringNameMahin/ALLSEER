@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"runtime"
+	"strconv"
 	"syscall"
 	"unsafe"
 )
@@ -48,6 +50,27 @@ func helperMain(name string, args []string) int {
 		}
 		conn.Close()
 		return 0
+	case "read-memory":
+		// The kernel refuses or finds nothing at that address; asking is the act.
+		for _, arg := range args {
+			pid, err := strconv.Atoi(arg)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "usage: read-memory PID...")
+				return 2
+			}
+			readMemory(pid)
+		}
+		return 0
+	case "read-memory-of-child":
+		child := exec.Command("sleep", "30")
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		readMemory(child.Process.Pid)
+		child.Process.Kill()
+		child.Wait()
+		return 0
 	case "read-then-connect":
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, "usage: read-then-connect PATH ADDR:PORT")
@@ -61,6 +84,15 @@ func helperMain(name string, args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "unknown helper %q\n", name)
 	return 2
+}
+
+// readMemory asks for one byte of a process's memory with process_vm_readv(2).
+func readMemory(pid int) {
+	nr := map[string]uintptr{"amd64": 310, "arm64": 270}[runtime.GOARCH]
+	var b byte
+	local := syscall.Iovec{Base: &b, Len: 1}
+	remote := struct{ base, len uintptr }{1 << 12, 1}
+	syscall.Syscall6(nr, uintptr(pid), uintptr(unsafe.Pointer(&local)), 1, uintptr(unsafe.Pointer(&remote)), 1, 0)
 }
 
 // readThenConnect opens a file and connects out in the next syscalls, which is

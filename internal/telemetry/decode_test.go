@@ -410,6 +410,21 @@ func TestTruncatingOpenIsAWrite(t *testing.T) {
 	}
 }
 
+// What one process reached into is the process, by the identity a reused pid
+// does not share.
+func TestReachingIntoAProcessNamesIt(t *testing.T) {
+	raw := newRecord(abi.EvtPtrace)
+	put32(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadPID, 4242)
+	put64(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadStartTime, 77)
+	put64(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadCgroupID, 9001)
+	putStr(raw, abi.OffsetEventPayload+abi.OffsetPtracePayloadComm, "zsh")
+	e := decode(t, raw)
+	want := event.TargetProcess{PID: 4242, StartTime: 77, CgroupID: 9001, Comm: "zsh"}
+	if e.Capability != capability.KindProcessPtrace || e.Target == nil || *e.Target != want {
+		t.Errorf("%s into %+v, want %+v", e.Capability, e.Target, want)
+	}
+}
+
 // A rename and a link carry the same two names, each the kernel's own walk.
 func TestTwoNameRecordsCarryBothNames(t *testing.T) {
 	put := func(raw []byte, off int, name string, flagsOff int, flags abi.PathFlag) {
@@ -1898,7 +1913,7 @@ func TestPayloadMatchesDomain(t *testing.T) {
 			e := decode(t, newDecodableRecord(typ))
 
 			set := 0
-			for _, present := range []bool{e.File != nil, e.Network != nil, e.Exec != nil, e.Privil != nil} {
+			for _, present := range []bool{e.File != nil, e.Network != nil, e.Exec != nil, e.Privil != nil, e.Target != nil} {
 				if present {
 					set++
 				}
@@ -1917,13 +1932,16 @@ func TestPayloadMatchesDomain(t *testing.T) {
 					t.Error("a network event has no network payload, which the event schema requires")
 				}
 			case capability.DomainProcess:
-				// exec carries a payload; exit and ptrace designate no union
+				// exec and ptrace carry a payload; exit designates no union
 				// member, and the schema requires none for the domain.
 				if typ == abi.EvtProcExec && e.Exec == nil {
 					t.Error("an exec has no exec payload")
 				}
 				if typ != abi.EvtProcExec && e.Exec != nil {
 					t.Error("a non-exec process event carries an exec payload")
+				}
+				if (typ == abi.EvtPtrace) != (e.Target != nil) {
+					t.Errorf("target process present: %v", e.Target != nil)
 				}
 			case capability.DomainPrivilege:
 				// The payload is always attached, because which of its fields

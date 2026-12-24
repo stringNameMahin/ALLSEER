@@ -51,6 +51,10 @@ var safeguards = []safeguard{
 		{capability.KindPrivSetuid, "", outside, false, 60},
 		{capability.KindPrivCapSet, "", outside, false, 60},
 	}},
+	{"reaching into another running program is asked about", ece.ActionRequestApproval, []example{
+		{capability.KindProcessPtrace, "/usr/bin/zsh", outside, false, 30},
+		{capability.KindProcessPtrace, "/home/u/.local/bin/agent", decision.VerdictGrantExceeded, false, 30},
+	}},
 	{"reading a credential the envelope does not cover is asked about", ece.ActionRequestApproval, []example{
 		{capability.KindFileRead, "/srv/app/.ssh/id_rsa", outside, true, 80},
 	}},

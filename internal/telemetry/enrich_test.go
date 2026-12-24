@@ -278,6 +278,33 @@ func TestExecEnricherReadsProcExe(t *testing.T) {
 	}
 }
 
+func TestTargetEnricherNamesTheProgramReached(t *testing.T) {
+	root := t.TempDir()
+	for pid, exe := range map[string]string{"7": "/usr/bin/zsh", "8": "/usr/bin/zsh (deleted)"} {
+		if err := os.Mkdir(filepath.Join(root, pid), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(exe, filepath.Join(root, pid, "exe")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x := &TargetEnricher{ProcRoot: root}
+	for pid, want := range map[int32]string{7: "/usr/bin/zsh", 8: "", 9: ""} {
+		e := &event.Event{Capability: capability.KindProcessPtrace, Target: &event.TargetProcess{PID: pid}}
+		err := x.Enrich(context.Background(), e)
+		if e.Target.Executable != want || (want == "") != errors.Is(err, ErrUnresolvable) {
+			t.Errorf("pid %d: %q, %v; want %q", pid, e.Target.Executable, err, want)
+		}
+	}
+	e := &event.Event{Target: &event.TargetProcess{PID: 7, Executable: "/already"}}
+	if err := x.Enrich(context.Background(), e); err != nil || e.Target.Executable != "/already" {
+		t.Errorf("overwrote a filled field: %q, %v", e.Target.Executable, err)
+	}
+	if err := x.Enrich(context.Background(), &event.Event{}); err != nil {
+		t.Errorf("an event that reaches into nothing: %v", err)
+	}
+}
+
 // O_NOFOLLOW means the kernel refused a symlink as the last component, so a
 // directory opened that way and then removed is still exactly that name.
 func TestNofollowOpenOfARemovedName(t *testing.T) {

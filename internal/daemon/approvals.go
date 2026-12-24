@@ -85,6 +85,8 @@ var did = map[capability.Kind]string{
 	capability.KindProcessExec: "started",
 	capability.KindNetConnect:  "connected to",
 	capability.KindIPCUnixSock: "connected to the local service",
+
+	capability.KindProcessPtrace: "reached into the running program",
 }
 
 var because = map[decision.Verdict]string{
@@ -139,6 +141,8 @@ func aftermath(d decision.Decision) string {
 		return "It had already happened: check that file before anything uses it."
 	case capability.KindFileRead:
 		return "It had already happened: if the file holds a credential, consider replacing it."
+	case capability.KindProcessPtrace:
+		return "It had already happened: that program may no longer be running only its own code, so close and restart it."
 	case capability.KindNetConnect, capability.KindIPCUnixSock:
 		return "It had already happened: something may have been sent."
 	}
