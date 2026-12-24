@@ -368,3 +368,34 @@ func TestReducedProtectionIsReported(t *testing.T) {
 		}
 	}
 }
+
+// The launcher makes system calls of its own while it is held. One that
+// arrives while the session is being opened waits for the record that opens it.
+func TestNothingPrecedesTheStartRecord(t *testing.T) {
+	r := newRig(t, policy.ModeMonitor, time.Minute)
+	r.audit.mu.Lock()
+	r.audit.onRecord = func(rec decision.Record) {
+		s, ok := rec.(decision.SessionStart)
+		if !ok {
+			return
+		}
+		g, err := synth.New(synth.Config{SessionID: s.SessionID, Process: synth.Proc{PID: 4242, TID: 4242, Comm: "agent", CgroupID: 1000}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		evs, err := g.Generate(read("/etc/hostname"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		go func() { r.tel.ch <- evs[0] }()
+		time.Sleep(150 * time.Millisecond)
+	}
+	r.audit.mu.Unlock()
+	r.start(t, "run the go tests")
+	waitFor(t, "the decision", func() bool { return len(r.audit.order()) == 2 })
+	if got := r.audit.order(); got[0] != decision.RecordSessionStart || got[1] != decision.RecordDecision {
+		t.Fatalf("the log reads %v, want the start record first", got)
+	}
+}

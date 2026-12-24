@@ -159,10 +159,20 @@ func TestObserveNetwork(t *testing.T) {
 			},
 		},
 		{
-			name:       "no port yields a bare host",
+			name:       "an unknown port yields a bare host",
+			kind:       capability.KindNetConnect,
+			payload:    event.NetworkPayload{DestAddr: "10.1.2.3"},
+			wantTarget: "10.1.2.3",
+			wantAttrs: map[string]string{
+				capability.AttrDestIP:             "10.1.2.3",
+				capability.AttrHostnameCorrelated: "false",
+			},
+		},
+		{
+			name:       "a socket that was seen states port zero",
 			kind:       capability.KindNetConnect,
 			payload:    event.NetworkPayload{Protocol: "icmp", DestAddr: "10.1.2.3"},
-			wantTarget: "10.1.2.3",
+			wantTarget: "10.1.2.3:0",
 			wantAttrs: map[string]string{
 				capability.AttrProtocol:           "icmp",
 				capability.AttrDestIP:             "10.1.2.3",

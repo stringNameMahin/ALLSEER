@@ -42,7 +42,7 @@ want -rw-r--r-- /etc/allseer/allseerd.yaml
 want drwx------ /var/lib/allseer/
 
 conffiles=$(dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./conffiles)
-for c in /etc/allseer/allseerd.yaml /etc/allseer/rules.yaml /etc/allseer/sensitivity.yaml; do
+for c in /etc/allseer/allseerd.yaml /etc/allseer/rules.yaml /etc/allseer/sensitivity.yaml /etc/allseer/profiles/claude.yaml; do
   grep -qxF "$c" <<<"$conffiles" || fail "$c is not a conffile"
 done
 

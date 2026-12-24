@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/policy"
 )
@@ -64,6 +65,22 @@ func TestValidateRefusesUnsafeValues(t *testing.T) {
 	c.Policy.ApprovalTimeoutAction = "maybe"
 	if got := len(Fatal(Validate(c))); got != 3 {
 		t.Fatalf("fatal issues = %d, want 3: %+v", got, Validate(c))
+	}
+}
+
+// An approval always runs out.
+func TestApprovalsMustRunOut(t *testing.T) {
+	for _, set := range []func(*Config, time.Duration){
+		func(c *Config, d time.Duration) { c.Envelope.DefaultTTL = d },
+		func(c *Config, d time.Duration) { c.Envelope.InteractiveTTL = d },
+	} {
+		for _, d := range []time.Duration{0, -time.Hour} {
+			c := Defaults()
+			set(c, d)
+			if len(Fatal(Validate(c))) != 1 {
+				t.Errorf("a lifetime of %s is accepted: %+v", d, Validate(c))
+			}
+		}
 	}
 }
 

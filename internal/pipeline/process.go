@@ -230,6 +230,7 @@ func (p *EventPipeline) finalize(pc *ProcessingContext) *decision.Decision {
 		SessionID:   pc.SessionID,
 		EventID:     pc.Event.ID,
 		Timestamp:   p.timestampOf(pc),
+		Process:     actor(pc.Event),
 		Action:      pc.Outcome.Action,
 		Verdict:     pc.Validation.Verdict,
 		MatchedRule: pc.Outcome.RuleID,
@@ -277,6 +278,14 @@ func (p *EventPipeline) finalize(pc *ProcessingContext) *decision.Decision {
 	d.Reasoning = append(d.Reasoning, pc.Outcome.Reasoning...)
 	d.Latency = p.now().Sub(pc.Started)
 	return d
+}
+
+// actor is the process behind an event.
+func actor(e *event.Event) *decision.Process {
+	if e == nil || e.Process.PID == 0 {
+		return nil
+	}
+	return &decision.Process{PID: e.Process.PID, PPID: e.Process.PPID, Comm: e.Process.Comm, Executable: e.Process.Executable}
 }
 
 // timestampOf dates the decision by the event's own wall clock where it has

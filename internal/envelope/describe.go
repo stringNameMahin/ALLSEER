@@ -31,7 +31,11 @@ func DescribeSelector(s capability.Selector) string {
 		add("ports", ps)
 	}
 	add("protocols", s.Protocols)
-	add("executables", s.Executables)
+	if len(s.PathPatterns) > 0 {
+		add("only by", s.Executables)
+	} else {
+		add("executables", s.Executables)
+	}
 	add("args", s.ArgPatterns)
 	if s.MaxCount > 0 {
 		parts = append(parts, fmt.Sprintf("at most %d times", s.MaxCount))

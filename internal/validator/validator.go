@@ -132,6 +132,11 @@ const (
 	// workspace is categorically different from touching the wrong file in it.
 	ViolationWorkspaceEscape ViolationType = "workspace_escape"
 
+	// ViolationOtherProgram: the file is granted, but to other programs. That
+	// is how an agent's sign-in is kept from the commands it runs, so it is
+	// told apart from a file nobody mentioned.
+	ViolationOtherProgram ViolationType = "other_program"
+
 	// ViolationUnresolvable: enrichment failed, so coverage could not be
 	// determined. Never treat this as allowed.
 	ViolationUnresolvable ViolationType = "unresolvable"
@@ -152,6 +157,7 @@ func AllViolationTypes() []ViolationType {
 		ViolationConstraintExceeded,
 		ViolationEnvelopeExpired,
 		ViolationWorkspaceEscape,
+		ViolationOtherProgram,
 		ViolationUnresolvable,
 	}
 }

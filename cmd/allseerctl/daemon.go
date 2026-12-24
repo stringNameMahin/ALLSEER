@@ -75,6 +75,11 @@ func runStatus(args []string) int {
 	if st.PolicyVersion != "" {
 		fmt.Fprintf(w, "rules\t%s\n", st.PolicyVersion)
 	}
+	if len(st.AgentProfiles) > 0 {
+		fmt.Fprintf(w, "agent profiles\t%s\n", strings.Join(st.AgentProfiles, ", "))
+	} else {
+		fmt.Fprintf(w, "agent profiles\tnone; every agent is asked about its own settings and connections\n")
+	}
 	for _, s := range st.WeakenedSafeguards {
 		fmt.Fprintf(w, "protection\tREDUCED: the rules do not ensure that %s\n", s)
 	}

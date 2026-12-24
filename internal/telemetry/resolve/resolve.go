@@ -105,6 +105,12 @@ func observeFile(e *event.Event, obs capability.Observation) (capability.Observa
 		// internal/telemetry.
 		obs.Attributes = map[string]string{capability.AttrNewPath: e.File.NewPath}
 	}
+	if e.Process.Executable != "" {
+		if obs.Attributes == nil {
+			obs.Attributes = make(map[string]string, 1)
+		}
+		obs.Attributes[capability.AttrProgram] = e.Process.Executable
+	}
 
 	return obs, nil
 }
@@ -129,7 +135,9 @@ func observeNetwork(e *event.Event, obs capability.Observation) (capability.Obse
 		// resolver's port would make the target unmatchable against any grant
 		// a human would write.
 		obs.Target = host
-	} else if host != "" && n.DestPort > 0 {
+	} else if host != "" && (n.DestPort > 0 || n.Protocol != "") {
+		// A known protocol means the kernel's socket was seen, so a port of
+		// zero is the one the call named. Without it, zero is unknown.
 		// JoinHostPort, not concatenation: an IPv6 literal needs brackets or
 		// the result cannot be split back apart.
 		obs.Target = net.JoinHostPort(host, strconv.Itoa(n.DestPort))

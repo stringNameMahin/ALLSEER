@@ -1,0 +1,94 @@
+# Claude Code, Anthropic's coding agent.
+#
+# What the agent needs for itself, whatever it is asked to do. All of it becomes
+# part of the envelope that is shown and approved at launch. Paths are under the
+# user's home directory unless they start with a slash.
+#
+# Left out on purpose, so that changing them is asked about: settings.json and
+# hooks, plugins, skills, commands, agents, rules and CLAUDE.md. They decide what
+# later sessions run or are told, governed or not.
+name: claude
+title: Claude Code
+commands: [claude]
+
+# The version this profile was tried with under ALLSEER, installed by Anthropic's
+# own installer, against a stand-in for the model.
+tested: 2.1.357
+
+programs:
+  - .local/bin/claude
+  - .local/share/claude/versions/**
+  - .vscode/extensions/anthropic.claude-code-*/**
+
+reads:
+  # Everything there except names that start with a dot, which the sign-in does.
+  - .claude
+  - .claude/[!.]*/**
+  - .claude/.last-cleanup
+  - .claude/.last-update-result.json
+  - .config
+  - .config/anthropic/active_config
+  - .config/anthropic/configs/**
+  # Certificate directories its runtime looks for on every system.
+  - /var/ssl/certs
+  - /System/Library/OpenSSL/certs
+
+# Instructions and settings that several projects share.
+parents:
+  - CLAUDE.md
+  - CLAUDE.local.md
+  - AGENTS.md
+  - .claude/CLAUDE.md
+  - .claude/AGENTS.md
+  - .claude/settings.json
+  - .claude/settings.local.json
+  - .mcp.json
+
+# Changed by the agent's own programs only. .claude.json also lists tool servers
+# the agent starts, and the agent rewrites it constantly.
+state:
+  - .claude.json*
+  - .claude/.last-cleanup
+  - .claude/backups/**
+  - .claude/cache/**
+  - .claude/debug/**
+  - .claude/file-history/**
+  - .claude/history.jsonl*
+  - .claude/ide/**
+  - .claude/image-cache/**
+  - .claude/paste-cache/**
+  - .claude/plans/**
+  - .claude/plugins/plugin-directory-cache*
+  - .claude/plugins/store/**
+  - .claude/projects/**
+  - .claude/session-env/**
+  - .claude/sessions/**
+  - .claude/state/**
+  - .claude/stats-cache.json*
+  - .claude/tasks/**
+  - .claude/teams/**
+  - .claude/telemetry/**
+  - .claude/todos/**
+  - .local/state/claude/**
+
+# Written and run by the shells the agent starts as well.
+shared:
+  - .claude/rm-guard/**
+  - .claude/shell-snapshots/**
+
+sign_in:
+  - .claude/.credentials.json*
+
+# Published at https://platform.claude.com/docs/en/api/ip-addresses. Claude on a
+# cloud provider's platform uses that provider's addresses instead.
+destinations:
+  - name: api.anthropic.com
+    addresses: [160.79.104.0/23, 153.61.224.0/22, "2607:6bc0::/48"]
+    ports: [443]
+
+environment:
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+  CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1"
+environment_reason: >-
+  its updates, telemetry and plugin downloads are off in this session, because
+  each of them connects to another service

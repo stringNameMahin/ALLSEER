@@ -132,7 +132,7 @@ func (e *Enforcer) terminate(ctx context.Context, d decision.Decision, why strin
 	if ms := e.d.stateOf(sid); ms != nil {
 		ms.MarkEnforced(&d)
 	}
-	e.d.startDrain(ctx, sid, session.StateTerminated, "terminated: "+why, false)
+	e.d.startDrain(ctx, sid, session.StateTerminated, "terminated: "+why+". "+summarize(d)+" "+aftermath(d), false)
 	return d
 }
 

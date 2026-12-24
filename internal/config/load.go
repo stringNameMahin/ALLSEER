@@ -47,7 +47,9 @@ func Defaults() *Config {
 		},
 		Envelope: EnvelopeConfig{
 			RequireApproval: true,
+			ProfileDir:      "/etc/allseer/profiles",
 			DefaultTTL:      time.Hour,
+			InteractiveTTL:  12 * time.Hour,
 			MaxGrants:       64,
 		},
 		Risk: RiskConfig{
@@ -127,6 +129,12 @@ func Validate(c *Config) []Issue {
 	}
 	if c.Daemon.UnstartedSessionTTL <= 0 {
 		fatal("daemon.unstarted_session_ttl", "must be positive")
+	}
+	if c.Envelope.DefaultTTL <= 0 {
+		fatal("envelope.default_ttl", "must be positive")
+	}
+	if c.Envelope.InteractiveTTL <= 0 {
+		fatal("envelope.interactive_ttl", "must be positive")
 	}
 	if c.Telemetry.ObjectPath == "" {
 		fatal("telemetry.object_path", "is required")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
@@ -179,6 +180,36 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 
 	// --- 4 & 5. Grants ------------------------------------------------------
 	grants, grantUnevaluable := v.evaluate(req.Envelope.Grants, obs)
+
+	// A file given to some programs is closed to the others, whatever broader
+	// grant covers it too: the agent's sign-in stays its own when the workspace
+	// or a temporary directory happens to contain it.
+	if held := v.heldForOthers(req.Envelope.Grants, grants, obs); held != nil {
+		by := "a program that could not be identified"
+		if !held.Unevaluable {
+			by = strconv.Quote(obs.Attributes[capability.AttrProgram])
+		}
+		viol := Violation{
+			Type:       ViolationOtherProgram,
+			Capability: obs.Kind,
+			Expected:   "only the programs this file is granted to",
+			Observed:   by + " using " + describeTarget(obs),
+			Detail:     "the file is granted, but to other programs",
+			Severity:   severityFor(ViolationOtherProgram, obs.Kind),
+		}
+		conclusion := "granted to other programs only"
+		detail := fmt.Sprintf("%s on %q is granted, but not to %s", obs.Kind, obs.Target, by)
+		if held.Unevaluable {
+			return indeterminate(res, viol, conclusion, detail), nil
+		}
+		res.Verdict = decision.VerdictGrantExceeded
+		res.Violations = append(res.Violations, viol)
+		res.Reasoning = append(res.Reasoning, step(conclusion, "%s", detail))
+		if esc, ok := v.workspaceEscape(req.Envelope, obs); ok {
+			res.Violations = append(res.Violations, esc)
+		}
+		return res, nil
+	}
 
 	if len(grants) > 0 {
 		resolution := ResolvePrecedence(grants, nil)
@@ -374,6 +405,28 @@ func (v *DefaultValidator) evaluate(entries []capability.Grant, obs capability.O
 		}
 	}
 	return matches, unevaluable
+}
+
+// heldForOthers returns why this program may not use a file that is granted to
+// others, or nil when the file is nobody's or one of the matches names it.
+func (v *DefaultValidator) heldForOthers(grants []capability.Grant, matches []Match, obs capability.Observation) *MatchResult {
+	if d, _ := capability.DomainOf(obs.Kind); d != capability.DomainFilesystem {
+		return nil
+	}
+	for _, m := range matches {
+		if len(m.Grant.Selector.Executables) > 0 {
+			return nil
+		}
+	}
+	for i := range grants {
+		if grants[i].Kind != obs.Kind || len(grants[i].Selector.Executables) == 0 {
+			continue
+		}
+		if r := v.matcher.Match(grants[i], obs); r.OtherProgram {
+			return &r
+		}
+	}
+	return nil
 }
 
 // expired reports whether the envelope's validity has lapsed, and at what
@@ -674,6 +727,7 @@ var severityFloor = map[ViolationType]capability.Severity{
 	ViolationExplicitDenial:      capability.SeverityHigh,
 	ViolationWorkspaceEscape:     capability.SeverityHigh,
 	ViolationEnvelopeExpired:     capability.SeverityHigh,
+	ViolationOtherProgram:        capability.SeverityHigh,
 	ViolationUnresolvable:        capability.SeverityMedium,
 	ViolationUngrantedCapability: capability.SeverityMedium,
 	ViolationSelectorMismatch:    capability.SeverityMedium,

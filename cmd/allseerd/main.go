@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -19,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/adapter"
 	"github.com/stringNameMahin/ALLSEER/internal/audit"
 	"github.com/stringNameMahin/ALLSEER/internal/buildinfo"
 	"github.com/stringNameMahin/ALLSEER/internal/config"
@@ -59,6 +61,7 @@ func run(args []string) int {
 		object      = fs.String("object", "", "Override telemetry.object_path")
 		rules       = fs.String("rules", "", "Override policy.rule_set_path")
 		sensitivity = fs.String("sensitivity", "", "Override risk.sensitivity_path")
+		profiles    = fs.String("profiles", "", "Override envelope.profile_dir")
 		auditPath   = fs.String("audit", "", "Override audit.path")
 		mode        = fs.String("mode", "", "Override policy.default_mode")
 		cgroupBase  = fs.String("cgroup-base", "", "Directory session cgroups are created in")
@@ -94,6 +97,7 @@ func run(args []string) int {
 	override(&cfg.Telemetry.ObjectPath, *object)
 	override(&cfg.Policy.RuleSetPath, *rules)
 	override(&cfg.Risk.SensitivityPath, *sensitivity)
+	override(&cfg.Envelope.ProfileDir, *profiles)
 	override(&cfg.Audit.Path, *auditPath)
 	if *mode != "" {
 		cfg.Policy.DefaultMode = policy.Mode(*mode)
@@ -175,6 +179,11 @@ func run(args []string) int {
 		log.Error("loading sensitivity list", "err", err)
 		return 1
 	}
+	agents, err := loadProfiles(log, cfg.Envelope.ProfileDir)
+	if err != nil {
+		log.Error("loading agent profiles", "err", err)
+		return 1
+	}
 	re, err := risk.NewEngineWithOracle(oracle)
 	if err != nil {
 		log.Error("building risk engine", "err", err)
@@ -213,6 +222,7 @@ func run(args []string) int {
 		Risk:          re,
 		Audit:         sink,
 		Resolvers:     daemon.Resolvers("/etc/resolv.conf"),
+		Agents:        agents,
 		Logger:        log,
 		Version:       buildinfo.String(),
 		Prober:        selfTestProber,
@@ -301,13 +311,21 @@ func untrustedFiles(cfg *config.Config, cfgPath string, allow bool) []config.Iss
 		return nil
 	}
 	var out []config.Issue
-	for _, f := range []struct{ field, path string }{
+	type file struct{ field, path string }
+	files := []file{
 		{"--config", cfgPath},
 		{"telemetry.object_path", cfg.Telemetry.ObjectPath},
 		{"policy.rule_set_path", cfg.Policy.RuleSetPath},
 		{"risk.sensitivity_path", cfg.Risk.SensitivityPath},
+		{"envelope.profile_dir", cfg.Envelope.ProfileDir},
 		{"audit.path", cfg.Audit.Path},
-	} {
+	}
+	// A directory that is not there, or cannot be read, is reported on loading.
+	named, _ := adapter.Files(cfg.Envelope.ProfileDir)
+	for _, p := range named {
+		files = append(files, file{"envelope.profile_dir", p})
+	}
+	for _, f := range files {
 		if f.path == "" {
 			continue
 		}
@@ -317,6 +335,24 @@ func untrustedFiles(cfg *config.Config, cfgPath string, allow bool) []config.Iss
 		}
 	}
 	return out
+}
+
+// loadProfiles reads the agent profiles. A directory that is not there means no
+// agent is known, which is safe and tiresome; a file that is wrong is refused.
+func loadProfiles(log *slog.Logger, dir string) (*adapter.Set, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	set, err := adapter.Load(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		log.Warn("no agent profiles; every agent is asked about its own settings and connections", "dir", dir)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	log.Info("agent profiles loaded", "dir", dir, "agents", set.Names())
+	return set, nil
 }
 
 func override(dst *string, v string) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/session"
+	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
 )
 
@@ -73,28 +74,75 @@ func (a *approvals) open(dec decision.Decision) {
 	a.d.log.Warn("approval requested; session frozen", "session", dec.SessionID, "request", id, "summary", req.Summary)
 }
 
-// summarize says what happened, why it was flagged, and what each answer
-// does, without needing the source.
-func summarize(d decision.Decision) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "verdict %s, risk %.0f (%s)", d.Verdict, d.Risk.Score, d.Risk.Level)
-	if d.MatchedRule != "" {
-		fmt.Fprintf(&b, ", rule %s", d.MatchedRule)
-	}
-	var finding string
+// did says what an operation was, in words. The ones not listed are named by
+// their capability.
+var did = map[capability.Kind]string{
+	capability.KindFileRead:    "opened for reading",
+	capability.KindFileWrite:   "opened for writing",
+	capability.KindFileCreate:  "opened for writing",
+	capability.KindFileRename:  "moved",
+	capability.KindFileLink:    "linked to",
+	capability.KindProcessExec: "started",
+	capability.KindNetConnect:  "connected to",
+	capability.KindIPCUnixSock: "connected to the local service",
+}
+
+var because = map[decision.Verdict]string{
+	decision.VerdictOutsideEnvelope:     "The approved envelope does not cover it",
+	decision.VerdictGrantExceeded:       "The approved envelope does not cover it",
+	decision.VerdictExplicitlyDenied:    "The approved envelope forbids it",
+	decision.VerdictConstraintViolation: "The approval has run out",
+	decision.VerdictIndeterminate:       "It could not be fully judged",
+	decision.VerdictWithinEnvelope:      "The rules ask about it",
+}
+
+// observed reads the operation and its quoted target back from the validator's
+// first step.
+func observed(d decision.Decision) (capability.Kind, string) {
 	for _, r := range d.Reasoning {
-		if r.Stage == "validator" && r.Conclusion != "" {
-			finding = r.Conclusion
-			if r.Detail != "" {
-				finding += ": " + r.Detail
-			}
+		if r.Stage != "validator" {
+			continue
+		}
+		if kind, target, ok := strings.Cut(r.Detail, " on "); ok && capability.Known(capability.Kind(kind)) {
+			return capability.Kind(kind), target
 		}
 	}
-	if finding != "" {
-		fmt.Fprintf(&b, "; %s", finding)
+	return "", ""
+}
+
+// summarize says who did what and why it was stopped, in the order a person
+// deciding quickly needs it. It has already happened: the answer is about
+// whether the agent goes on.
+func summarize(d decision.Decision) string {
+	kind, target := observed(d)
+	what := "did something that could not be named"
+	if kind != "" {
+		verb := did[kind]
+		if verb == "" {
+			verb = "used " + string(kind) + " on"
+		}
+		if target == `""` {
+			target = "something that could not be named"
+		}
+		what = verb + " " + target
 	}
-	b.WriteString(". Approve resumes the frozen agent; deny or timeout kills its process tree.")
-	return b.String()
+	return fmt.Sprintf("%s %s. %s (rule %s, risk %.0f, %s).",
+		d.Process, what, because[d.Verdict], d.MatchedRule, d.Risk.Score, d.Risk.Level)
+}
+
+// aftermath says what is left to do about the operation an agent was stopped
+// for. Stopping the agent does not undo it.
+func aftermath(d decision.Decision) string {
+	kind, _ := observed(d)
+	switch kind {
+	case capability.KindFileWrite, capability.KindFileCreate, capability.KindFileRename, capability.KindFileLink:
+		return "It had already happened: check that file before anything uses it."
+	case capability.KindFileRead:
+		return "It had already happened: if the file holds a credential, consider replacing it."
+	case capability.KindNetConnect, capability.KindIPCUnixSock:
+		return "It had already happened: something may have been sent."
+	}
+	return "It had already happened, and stopping the agent does not undo it."
 }
 
 func (a *approvals) list(owner func(sid string) bool) []decision.ApprovalRequest {
@@ -188,6 +236,7 @@ func (a *approvals) resolve(ctx context.Context, resp decision.ApprovalResponse)
 		if resp.TimedOut {
 			reason = fmt.Sprintf("approval %s timed out", resp.RequestID)
 		}
+		reason += ". " + p.req.Summary + " " + aftermath(p.req.Decision)
 		// Ending the session drops its other requests, so no later answer
 		// can resume it.
 		a.d.beginEnd(ctx, sid, session.StateTerminated, reason)

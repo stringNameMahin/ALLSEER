@@ -36,7 +36,14 @@ func readLine(ctx context.Context, tty *os.File) (string, error) {
 	}
 }
 
-func isYes(answer string) bool {
-	a := strings.ToLower(strings.TrimSpace(answer))
-	return a == "y" || a == "yes"
+// parseAnswer reads an answer that has to be given in words. Anything else,
+// an empty line above all, is no answer: it was most likely typed for the agent.
+func parseAnswer(line string) (approved, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, true
+	case "n", "no":
+		return false, true
+	}
+	return false, false
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -22,7 +23,10 @@ import (
 // a key meant for the agent cannot answer it.
 //
 // It returns ctx's error when ctx ends first, after restoring the terminal.
-func askTTY(ctx context.Context, question string) (bool, error) {
+//
+// With insist set only yes or no is an answer, and the question is repeated
+// until one is given. Otherwise anything but yes means no.
+func askTTY(ctx context.Context, question string, insist bool) (bool, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return false, err
@@ -39,14 +43,54 @@ func askTTY(ctx context.Context, question string) (bool, error) {
 	}
 	defer restore()
 
-	fmt.Fprint(tty, question)
-	line, err := readLine(ctx, tty)
-	if err != nil {
-		fmt.Fprintln(tty)
-		return false, err
+	for {
+		fmt.Fprint(tty, question)
+		line, err := readLine(ctx, tty)
+		if err != nil {
+			fmt.Fprintln(tty)
+			return false, err
+		}
+		if approved, ok := parseAnswer(line); ok || !insist {
+			return approved, nil
+		}
 	}
-	return isYes(line), nil
 }
+
+// redraw makes a full-screen agent paint its screen again, over the question.
+// Agents do that when the terminal changes size, and only when it really did,
+// so the size is changed and put back. The agent has to be running.
+func redraw() {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer tty.Close()
+	rc, err := tty.SyscallConn()
+	if err != nil {
+		return
+	}
+	var was, now winsize
+	size := func(req uintptr, w *winsize) (ok bool) {
+		_ = rc.Control(func(fd uintptr) { ok = ioctl(fd, req, uintptr(unsafe.Pointer(w))) == nil })
+		return ok
+	}
+	if !size(syscall.TIOCGWINSZ, &was) || was.rows < 2 || was.cols < 2 {
+		return
+	}
+	smaller := was
+	smaller.rows--
+	smaller.cols--
+	if !size(syscall.TIOCSWINSZ, &smaller) {
+		return
+	}
+	time.Sleep(150 * time.Millisecond)
+	// The user may have resized the window meanwhile, and that size stands.
+	if size(syscall.TIOCGWINSZ, &now) && now == smaller {
+		size(syscall.TIOCSWINSZ, &was)
+	}
+}
+
+type winsize struct{ rows, cols, x, y uint16 }
 
 // takeTerminal makes this process group the terminal's foreground and puts
 // the terminal in line mode. The returned function undoes both.

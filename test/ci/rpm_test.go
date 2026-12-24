@@ -150,12 +150,13 @@ func TestCheckRPMRefusesAnIdentity(t *testing.T) {
 		"etc/allseer/allseerd.yaml":               "x: 1\n",
 		"etc/allseer/rules.yaml":                  "x: 1\n",
 		"etc/allseer/sensitivity.yaml":            "x: 1\n",
+		"etc/allseer/profiles/claude.yaml":        "x: 1\n",
 	}
 	section := func(config string) string {
 		return "/usr/bin/allseerd\n/usr/bin/allseer-shim\n/usr/bin/allseerctl\n" +
 			"/usr/lib/allseer/allseer.bpf.o\n/usr/lib/systemd/system/allseerd.service\n" +
 			config + " /etc/allseer/allseerd.yaml\n" + config + " /etc/allseer/rules.yaml\n" +
-			config + " /etc/allseer/sensitivity.yaml\n%dir %attr(0700,root,root) /var/lib/allseer"
+			config + " /etc/allseer/sensitivity.yaml\n" + config + " /etc/allseer/profiles/claude.yaml\n%dir %attr(0700,root,root) /var/lib/allseer"
 	}
 	with := func(extra map[string]string) map[string]string {
 		f := map[string]string{}

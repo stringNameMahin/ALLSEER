@@ -24,9 +24,20 @@ func (d *Daemon) sessionStart(s *session.Session, ownerUID uint32, cgroupID uint
 		Coverage:      coverageRecord(d.tel.Coverage()),
 		DaemonVersion: d.version,
 		PolicyVersion: d.policyVersion,
+		Agent:         d.agentOf(s.ID),
 
 		WeakenedSafeguards: policy.Weakened(context.Background(), d.policy, s.Mode),
 	}
+}
+
+// agentOf names the agent profile a session runs with.
+func (d *Daemon) agentOf(sid string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if s := d.sessions[sid]; s != nil && s.agent != nil {
+		return s.agent.Name
+	}
+	return ""
 }
 
 // sessionEnd is the record that closes a session's part of the audit log. It

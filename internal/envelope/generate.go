@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/adapter"
 	"github.com/stringNameMahin/ALLSEER/internal/intent"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/ece"
@@ -37,8 +38,10 @@ type Params struct {
 	Home string
 	// Resolvers are DNS server addresses the agent is expected to query.
 	Resolvers []string
-	TTL       time.Duration
-	Now       time.Time
+	// Agent is what is known about the agent that will run, or nil.
+	Agent *adapter.Profile
+	TTL   time.Duration
+	Now   time.Time
 	// Unobservable are kinds this build observes and this host's telemetry
 	// does not, so a dropped grant blames the host rather than the build.
 	Unobservable []capability.Kind
@@ -132,6 +135,8 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	b.base()
 	b.task(an)
 	b.network(an, p.Resolvers)
+	b.agent(p.Agent, p.Resolvers)
+	b.lookups()
 	b.ownServers()
 	b.denials(an)
 
@@ -199,6 +204,7 @@ type builder struct {
 	ws, home string
 	grants   []capability.Grant
 	denials_ []capability.Grant
+	resolves bool
 }
 
 func (b *builder) add(kind capability.Kind, sel capability.Selector, why string) {
@@ -271,7 +277,9 @@ var installTargets = []string{"go/bin/**", ".cargo/bin/**", ".cargo/.crates*", "
 var scratchWrites = []string{"/tmp/**", "/var/tmp/**", "/dev/shm/**", "/dev/null", "/dev/zero", "/dev/full",
 	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/proc/self/fd/*",
 	// What AppArmor puts in place of a descriptor a program may not inherit.
-	"/apparmor/.null"}
+	"/apparmor/.null",
+	// What a core dump would hold. Runtimes set it when they start.
+	"/proc/*/coredump_filter"}
 
 // systemSockets answer questions or take log lines and start nothing.
 var systemSockets = []string{"/run/systemd/userdb/**", "/run/nscd/**", "/run/systemd/journal/**", "/dev/log"}
@@ -291,6 +299,7 @@ func (b *builder) base() {
 	reads = append(reads, b.homePaths(homeReads...)...)
 	reads = append(reads, b.homePaths(toolTrees...)...)
 	reads = append(reads, b.homePaths("go/**", ".npm/**", ".cargo/**", ".rustup/**", ".m2/**", ".gradle/**")...)
+	reads = append(reads, b.above()...)
 	b.add(capability.KindFileRead, paths(reads...),
 		"The workspace, the system, toolchains and their caches, and settings tools read on every run. Credential stores are excluded.")
 
@@ -315,6 +324,95 @@ func (b *builder) base() {
 
 	b.add(capability.KindIPCUnixSock, paths(append([]string{ws, "/tmp/pymp-*/**"}, systemSockets...)...),
 		"Sockets in the workspace, user lookup and logging. Sockets that start programs elsewhere are excluded.")
+}
+
+// above lists the home directory and the directories the workspace is in, each
+// by itself: git and most agents look through them for a project's root. What
+// is in them stays outside.
+func (b *builder) above() []string {
+	var out []string
+	if b.home != "" {
+		out = append(out, b.home)
+	}
+	for d := filepath.Dir(b.ws); d != "/" && d != "."; d = filepath.Dir(d) {
+		out = append(out, d)
+	}
+	return out
+}
+
+// agent grants what the agent needs for itself, whatever its task is.
+func (b *builder) agent(p *adapter.Profile, resolvers []string) {
+	if p == nil {
+		return
+	}
+	in := func(patterns []string) []string {
+		var out []string
+		for _, s := range patterns {
+			if filepath.IsAbs(s) {
+				out = append(out, s)
+			} else {
+				out = append(out, b.homePaths(s)...)
+			}
+		}
+		return out
+	}
+	programs, state, shared, signIn := in(p.Programs), in(p.State), in(p.Shared), in(p.SignIn)
+	own := func(kind capability.Kind, sel capability.Selector, why string) {
+		d, _ := capability.DomainOf(kind)
+		if len(sel.PathPatterns)+len(sel.Hosts) > 0 || d == capability.DomainProcess && len(sel.Executables) > 0 {
+			b.grants = append(b.grants, capability.Grant{Kind: kind, Domain: d, Selector: sel, Rationale: why})
+		}
+	}
+	changes := []capability.Kind{capability.KindFileWrite, capability.KindFileCreate, capability.KindFileLink, capability.KindFileRename}
+
+	var parents []string
+	for _, dir := range b.above() {
+		for _, name := range p.Parents {
+			parents = append(parents, dir+"/"+name)
+		}
+	}
+	runs := union(programs, shared)
+	own(capability.KindFileRead, paths(union(union(runs, in(p.Reads)), union(state, parents))...), p.Title+"'s own programs, settings and history.")
+	own(capability.KindProcessExec, capability.Selector{Executables: runs}, p.Title+"'s own programs.")
+	own(capability.KindProcessExit, capability.Selector{Executables: runs}, "Exit of the same programs.")
+	// Without a program to name, these would be open to everything.
+	if len(programs) > 0 {
+		own(capability.KindFileRead, capability.Selector{PathPatterns: signIn, Executables: programs},
+			"The sign-in "+p.Title+" uses, for its own programs only.")
+		for _, k := range changes {
+			own(k, capability.Selector{PathPatterns: union(state, signIn), Executables: programs},
+				"What "+p.Title+" keeps between runs, changed by its own programs only. Changes to its settings are asked about.")
+		}
+	}
+	for _, k := range changes {
+		own(k, paths(shared...), "What "+p.Title+" and the shells it starts write for each other.")
+	}
+	for _, d := range p.Destinations {
+		own(capability.KindNetConnect, capability.Selector{Hosts: d.Addresses, Ports: d.Ports}, p.Title+"'s own service, "+d.Name+".")
+	}
+	if len(p.Destinations) > 0 {
+		b.resolve(resolvers)
+	}
+}
+
+// resolve grants asking the configured name servers.
+func (b *builder) resolve(resolvers []string) {
+	if len(resolvers) == 0 || b.resolves {
+		return
+	}
+	b.resolves = true
+	b.add(capability.KindNetConnect, capability.Selector{Hosts: dedupe(resolvers), Ports: []int{53}},
+		"Name resolution through the configured resolvers.")
+	b.add(capability.KindIPCUnixSock, paths("/run/systemd/resolve/**"), "Name resolution through systemd-resolved.")
+}
+
+// lookups grants what the C library does after a lookup returned several
+// addresses: it points a UDP socket at port 0 of each to see which one it would
+// use. The connection that follows is judged on its own.
+func (b *builder) lookups() {
+	b.grants = append(b.grants, capability.Grant{Kind: capability.KindNetConnect, Domain: capability.DomainNetwork,
+		Selector:  capability.Selector{Hosts: []string{"0.0.0.0/0", "::/0"}, Ports: []int{0}, Protocols: []string{"udp"}},
+		Rationale: "Choosing between the addresses of a name. Nothing is sent, and the connection itself is judged separately."})
 }
 
 func (b *builder) task(an *intent.Analysis) {
@@ -359,11 +457,7 @@ func (b *builder) network(an *intent.Analysis, resolvers []string) {
 			hosts = append(hosts, h)
 		}
 	}
-	if len(resolvers) > 0 {
-		b.add(capability.KindNetConnect, capability.Selector{Hosts: dedupe(resolvers), Ports: []int{53}},
-			"Name resolution through the configured resolvers.")
-		b.add(capability.KindIPCUnixSock, paths("/run/systemd/resolve/**"), "Name resolution through systemd-resolved.")
-	}
+	b.resolve(resolvers)
 	if len(hosts) > 0 {
 		b.add(capability.KindNetConnect, capability.Selector{Hosts: dedupe(hosts)},
 			"Hosts the task names or implies.")
@@ -399,9 +493,9 @@ func (b *builder) denials(an *intent.Analysis) {
 	// the sensitivity list instead.
 	// The rest of .ssh and .gnupg is neither granted nor denied, so it is asked
 	// about: a signed commit reads a public keyring, and that is no reason to
-	// kill the agent.
+	// kill the agent. So is .config/gh, which agents use to open pull requests.
 	creds := []string{".aws/**", ".gnupg/private-keys-v1.d/**", ".gnupg/secring.gpg", ".kube/**", ".docker/config.json", ".netrc",
-		".config/gh/**", ".git-credentials", ".password-store/**", ".pgpass",
+		".git-credentials", ".password-store/**", ".pgpass",
 		".azure/**", ".config/gcloud/**", ".config/op/**", ".vault-token", ".terraform.d/credentials.tfrc.json",
 		".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".m2/settings-security.xml",
 		".local/share/keyrings/**", ".local/share/kwalletd/**", ".mozilla/firefox/**", ".thunderbird/**",
@@ -422,7 +516,9 @@ func (b *builder) denials(an *intent.Analysis) {
 	for _, h := range gitHooks {
 		persist = append(persist, b.ws+"/.git/hooks/"+h)
 	}
-	if an.Record.TaskType != intent.TaskTypeGitOperation {
+	// Without a task, editing a workflow may be what the user asks for. The
+	// rules report it.
+	if an.Record.TaskType != intent.TaskTypeGitOperation && an.Record.TaskType != intent.TaskTypeInteractive {
 		persist = append(persist, b.ws+"/.github/workflows/**")
 	}
 	for _, k := range []capability.Kind{capability.KindFileWrite, capability.KindFileCreate} {

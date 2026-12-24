@@ -449,8 +449,9 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 		return nil, ipc.Errorf(ipc.ErrCodeTelemetryFailed,
 			"refusing to govern: the telemetry self-test has not passed (%s)", st.Detail)
 	}
-	if req.Prompt == "" {
-		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "a prompt is required: the envelope is derived from it")
+	agent, err := d.agents.For(req.Profile, req.AgentIdentity)
+	if err != nil {
+		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "%v", err)
 	}
 	ws := filepath.Clean(req.WorkspaceRoot)
 	if !filepath.IsAbs(ws) {
@@ -488,21 +489,13 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 		}
 	}
 
-	// The analyzer reads the sanitized prompt. Any indicator is carried as an
-	// ambiguity so the person approving the envelope sees it.
-	prompt, indicators := req.Prompt, []string(nil)
-	if d.sanitizer != nil {
-		clean, found, err := d.sanitizer.Sanitize(ctx, req.Prompt)
-		if err != nil {
-			return nil, ipc.Errorf(ipc.ErrCodeAnalysisFailed, "sanitizing the prompt: %v", err)
-		}
-		prompt, indicators = clean, found
-	}
-	an, err := d.analyzer.Analyze(ctx, intent.Request{
-		Prompt: prompt, WorkspaceRoot: ws, WorkspaceContext: req.Workspace, AgentIdentity: req.AgentIdentity,
-	})
+	an, indicators, err := d.interpret(ctx, ws, req)
 	if err != nil {
-		return nil, ipc.Errorf(ipc.ErrCodeAnalysisFailed, "%v", err)
+		return nil, err
+	}
+	ttl := d.cfg.Envelope.DefaultTTL
+	if an.Record.TaskType == intent.TaskTypeInteractive {
+		ttl = d.cfg.Envelope.InteractiveTTL
 	}
 	// The prompt is kept only when the operator asked for it. Nothing after
 	// generation reads it: the grants, not the text, govern the session.
@@ -519,7 +512,7 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	sid := envelope.NewSessionID(d.now())
 	res, err := d.generator.Generate(ctx, an, d.observableCatalog(), envelope.Params{
 		SessionID: sid, WorkspaceRoot: ws, Home: d.host.Home(peer.UID), Resolvers: d.resolvers,
-		TTL: d.cfg.Envelope.DefaultTTL, Now: d.now().UTC(), Unobservable: d.tel.Coverage().Unobservable,
+		Agent: agent, TTL: ttl, Now: d.now().UTC(), Unobservable: d.tel.Coverage().Unobservable,
 	})
 	if errors.Is(err, envelope.ErrBroadWorkspace) {
 		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "%v", err)
@@ -539,7 +532,7 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 			return err
 		}
 		d.mu.Lock()
-		d.sessions[sid] = &sessionInfo{owner: peer, created: d.now()}
+		d.sessions[sid] = &sessionInfo{owner: peer, created: d.now(), agent: agent}
 		d.mu.Unlock()
 		return nil
 	}); err != nil {
@@ -581,12 +574,44 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 		}
 	}
 	d.log.Info("session created", "session", sid, "owner", peer.UID, "task", an.Record.TaskType, "mode", mode)
-	return &ipc.CreateSessionResponse{
+	resp := &ipc.CreateSessionResponse{
 		SessionID:        sid,
 		Envelope:         s.Envelope,
 		RequiresApproval: s.State == session.StateAwaitingApproval,
 		Warnings:         warnings,
-	}, nil
+	}
+	if agent != nil {
+		resp.Agent, resp.Environment, resp.EnvironmentReason = agent.Title, agent.Environment, agent.EnvironmentReason
+	} else {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf(
+			"no profile for the agent %q: its own settings, sign-in and service connections are not expected and will be asked about", req.AgentIdentity))
+	}
+	return resp, nil
+}
+
+// interpret turns the task into an analysis, with what looks like a prompt
+// injection in it. Without a task there is nothing to interpret.
+func (d *Daemon) interpret(ctx context.Context, ws string, req ipc.CreateSessionRequest) (*intent.Analysis, []string, error) {
+	if strings.TrimSpace(req.Prompt) == "" {
+		return intent.Unprompted(), nil, nil
+	}
+	// The analyzer reads the sanitized prompt. Any indicator is carried as an
+	// ambiguity so the person approving the envelope sees it.
+	prompt, indicators := req.Prompt, []string(nil)
+	if d.sanitizer != nil {
+		clean, found, err := d.sanitizer.Sanitize(ctx, req.Prompt)
+		if err != nil {
+			return nil, nil, ipc.Errorf(ipc.ErrCodeAnalysisFailed, "sanitizing the prompt: %v", err)
+		}
+		prompt, indicators = clean, found
+	}
+	an, err := d.analyzer.Analyze(ctx, intent.Request{
+		Prompt: prompt, WorkspaceRoot: ws, WorkspaceContext: req.Workspace, AgentIdentity: req.AgentIdentity,
+	})
+	if err != nil {
+		return nil, nil, ipc.Errorf(ipc.ErrCodeAnalysisFailed, "%v", err)
+	}
+	return an, indicators, nil
 }
 
 func (d *Daemon) approveEnvelope(ctx context.Context, peer ipc.Peer, req ipc.ApproveEnvelopeRequest) error {
@@ -685,18 +710,29 @@ func (d *Daemon) startSession(ctx context.Context, peer ipc.Peer, req ipc.StartS
 	if err := d.tel.AttachCgroup(ctx, req.SessionID, g.CgroupID(), req.RootPID); err != nil {
 		return fail("attaching telemetry", err)
 	}
-	if err := d.manager.Start(ctx, req.SessionID, req.RootPID); err != nil {
-		return fail("starting the session", err)
-	}
-	// Written before the agent is released, so it precedes every decision
-	// the session produces.
-	if s, err := d.manager.Get(ctx, req.SessionID); err == nil {
+	// Both on the loop that judges events: the launcher is still starting, and
+	// one of its events judged in between would precede the record that opens
+	// the session's part of the log.
+	var stage string
+	var failed error
+	if err := d.onLoop(ctx, func() {
+		if failed = d.manager.Start(ctx, req.SessionID, req.RootPID); failed != nil {
+			stage = "starting the session"
+			return
+		}
+		s, err := d.manager.Get(ctx, req.SessionID)
+		if err != nil {
+			return
+		}
 		d.mu.Lock()
 		owner := d.sessions[req.SessionID].owner.UID
 		d.mu.Unlock()
-		if err := d.record(ctx, d.sessionStart(s, owner, g.CgroupID())); err != nil {
-			return fail("writing the session's audit record", err)
-		}
+		stage, failed = "writing the session's audit record", d.record(ctx, d.sessionStart(s, owner, g.CgroupID()))
+	}); err != nil {
+		return fail("starting the session", err)
+	}
+	if failed != nil {
+		return fail(stage, failed)
 	}
 	d.log.Info("session started", "session", req.SessionID, "root_pid", req.RootPID, "cgroup", g.CgroupID())
 	return nil
@@ -780,6 +816,7 @@ func (d *Daemon) status() *ipc.StatusResponse {
 		Enforcer:          d.enforcer.Capabilities(),
 
 		PolicyVersion:      d.policyVersion,
+		AgentProfiles:      d.agents.Names(),
 		WeakenedSafeguards: policy.Weakened(context.Background(), d.policy, d.cfg.Policy.DefaultMode),
 	}
 }

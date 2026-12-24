@@ -41,6 +41,10 @@ const (
 	// than an empty string because "nothing matched" has to survive into the
 	// record a human reads.
 	TaskTypeUnknown = "unknown"
+
+	// TaskTypeInteractive marks a session started without a task. Nothing was
+	// interpreted, so nothing beyond ordinary work in the workspace is implied.
+	TaskTypeInteractive = "interactive"
 )
 
 // ErrEmptyPrompt reports a request with no prompt to analyze. It is an error
@@ -222,6 +226,21 @@ var escapeSignals = []string{
 // unresolvedRefs are phrases that only mean something given a previous turn.
 var unresolvedRefs = []string{
 	"the same", "do that", "do it", "same thing", "as before", "the other one",
+}
+
+// Unprompted is the analysis of a session started without a task: ordinary work
+// in the workspace, no network and nothing destructive.
+func Unprompted() *Analysis {
+	return &Analysis{
+		Record: ece.IntentRecord{
+			Summary:    "no task given; work in the workspace, as the user directs the agent",
+			TaskType:   TaskTypeInteractive,
+			Analyzer:   "none",
+			Confidence: 1,
+		},
+		Actions: append([]Action(nil), baseActions[TaskTypeUnknown]...),
+		Scope:   Scope{WorkspaceOnly: true},
+	}
 }
 
 // Analyze interprets the request. It never returns a nil Analysis with a nil

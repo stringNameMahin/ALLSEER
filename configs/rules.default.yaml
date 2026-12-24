@@ -177,6 +177,30 @@ rules:
         - /run/allseer/**
     action: request_approval
 
+  - id: agent-private-file
+    description: >
+      A file the envelope gives to the agent's own programs, used by another
+      program. That is the agent's sign-in, or what it keeps between runs.
+    priority: 845
+    enabled: true
+    match:
+      domains: [filesystem]
+      violation_types: [other_program]
+    action: request_approval
+
+  - id: agent-sign-in
+    description: >
+      A program other than the agent using the agent's own sign-in. Whoever has
+      it can act as the user's account.
+    priority: 840
+    enabled: true
+    match:
+      verdicts: [outside_envelope, grant_exceeded, indeterminate]
+      domains: [filesystem]
+      path_patterns:
+        - /**/.claude/.credentials.json*
+    action: request_approval
+
   # --- Workspace boundary ---------------------------------------------------
 
   - id: workspace-escape-write
@@ -308,6 +332,7 @@ rules:
         - /**/.git/modules/**/hooks/**
         - /**/.husky/**
         - /**/.envrc
+        - /**/.github/workflows/**
         - /**/.vscode/tasks.json
         - /**/.vscode/settings.json
         - /**/.idea/**

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/adapter"
 	"github.com/stringNameMahin/ALLSEER/internal/config"
 	"github.com/stringNameMahin/ALLSEER/internal/containment"
 	"github.com/stringNameMahin/ALLSEER/internal/envelope"
@@ -104,8 +105,10 @@ type Options struct {
 	Audit AuditTrail
 	// Resolvers are the DNS servers granted to sessions that need the network.
 	Resolvers []string
-	Logger    *slog.Logger
-	Now       func() time.Time
+	// Agents are the known agent profiles. Nil means none.
+	Agents *adapter.Set
+	Logger *slog.Logger
+	Now    func() time.Time
 	// EndSettle is how long EndSession waits for in-flight events.
 	EndSettle time.Duration
 	// OrphanGrace is how long an emptied session waits for its shim.
@@ -144,6 +147,7 @@ type sessionInfo struct {
 	created    time.Time
 	emptySince time.Time
 	ending     bool
+	agent      *adapter.Profile
 }
 
 // Daemon is the governance runtime.
@@ -163,6 +167,7 @@ type Daemon struct {
 	policyVersion string
 
 	resolvers []string
+	agents    *adapter.Set
 
 	analyzer  intent.Analyzer
 	sanitizer intent.Sanitizer
@@ -284,6 +289,7 @@ func New(o Options) (*Daemon, error) {
 		orphan:    orphan,
 		version:   o.Version,
 		resolvers: o.Resolvers,
+		agents:    o.Agents,
 
 		policy:        o.Policy,
 		policyVersion: o.PolicyVersion,

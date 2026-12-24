@@ -1,6 +1,7 @@
 // Command allseer-shim runs an agent under ALLSEER governance.
 //
-//	allseer-shim --prompt "run the tests" -- claude-code ...
+//	allseer-shim -- claude
+//	allseer-shim --prompt "run the tests" -- claude -p "run the tests"
 //
 // Launch order is the security property: the shim starts a held copy of
 // itself, the daemon moves that process into the session's cgroup and attaches
@@ -18,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/stringNameMahin/ALLSEER/internal/envelope"
+	"github.com/stringNameMahin/ALLSEER/internal/intent"
 	"github.com/stringNameMahin/ALLSEER/internal/ipc"
 	"github.com/stringNameMahin/ALLSEER/internal/policy"
 	"github.com/stringNameMahin/ALLSEER/internal/session"
@@ -73,8 +76,9 @@ func run(args []string) int {
 	}
 	var (
 		socket     = fs.String("socket", envOr("ALLSEER_SOCKET", "/run/allseer/allseerd.sock"), "Daemon socket")
-		prompt     = fs.String("prompt", "", "The task the agent is given (the envelope is derived from it)")
+		prompt     = fs.String("prompt", "", "The task the agent is given, when there is just one (adds what the task needs to the envelope)")
 		promptFile = fs.String("prompt-file", "", "Read the prompt from a file")
+		profile    = fs.String("agent", "", "Agent profile to use, or none (default: chosen by the agent's command name)")
 		workspace  = fs.String("workspace", "", "Workspace root (default: current directory)")
 		mode       = fs.String("mode", "", "Request a stricter enforcement mode (monitor, warn, interactive, enforce)")
 		yes        = fs.Bool("yes", false, "Approve the envelope without asking (it is still printed)")
@@ -95,10 +99,9 @@ func run(args []string) int {
 		if err != nil {
 			return fail("reading the prompt: %v", err)
 		}
-		text = string(b)
-	}
-	if strings.TrimSpace(text) == "" {
-		return fail("a prompt is required (--prompt or --prompt-file): the envelope is derived from it")
+		if text = string(b); strings.TrimSpace(text) == "" {
+			return fail("the prompt file %s is empty", *promptFile)
+		}
 	}
 	ws := *workspace
 	if ws == "" {
@@ -132,7 +135,7 @@ func run(args []string) int {
 
 	resp, err := client.CreateSession(ctx, ipc.CreateSessionRequest{
 		Prompt: text, WorkspaceRoot: ws, Mode: policy.Mode(*mode),
-		AgentIdentity: filepath.Base(agentPath), Workspace: gatherWorkspace(ws),
+		AgentIdentity: filepath.Base(agentPath), Profile: *profile, Workspace: gatherWorkspace(ws),
 	})
 	if code, ok := sig.aborted(); ok {
 		// A session the daemon made before the reply was lost expires on its
@@ -144,14 +147,15 @@ func run(args []string) int {
 	}
 	sid := resp.SessionID
 	abandon := func(why string) { cancelSession(client, sid, why) }
-	printEnvelope(resp, *quiet)
+	extra := missingFrom(os.Environ(), resp.Environment)
+	printEnvelope(resp, extra, *quiet)
 
 	if resp.RequiresApproval {
 		ok := *yes
 		if *yes {
 			note("envelope approved by --yes")
 		} else {
-			ok, err = askTTY(ctx, "Approve this envelope and launch the agent? [y/N] ")
+			ok, err = askTTY(ctx, "Approve this envelope and launch the agent? [y/N] ", false)
 			if code, interrupted := sig.aborted(); interrupted {
 				abandon("interrupted at the approval prompt")
 				return code
@@ -190,6 +194,7 @@ func run(args []string) int {
 	}
 	child := exec.Command(self, append([]string{holdArg, "--", agentPath}, agent...)...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	child.Env = append(os.Environ(), extra...)
 	child.ExtraFiles = []*os.File{gateR}
 	if err := child.Start(); err != nil {
 		_ = gateW.Close()
@@ -374,7 +379,9 @@ func watchApprovals(ctx context.Context, c *ipc.SocketClient, sid string, useTTY
 		if req.SessionID != sid {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "\n[allseer] agent SUSPENDED, approval %s required\n[allseer] %s\n", req.ID, req.Summary)
+		fmt.Fprintf(os.Stderr, "\n[allseer] AGENT PAUSED, approval %s required\n[allseer] %s\n"+
+			"[allseer] yes lets the agent go on; no, or no answer by %s, stops it and everything it started\n",
+			req.ID, req.Summary, req.Deadline.Local().Format("15:04:05"))
 		if !useTTY {
 			fmt.Fprintf(os.Stderr, "[allseer] answer with: allseerctl approve %s   or   allseerctl deny %s\n", req.ID, req.ID)
 			continue
@@ -386,16 +393,25 @@ func watchApprovals(ctx context.Context, c *ipc.SocketClient, sid string, useTTY
 			return
 		case errors.Is(err, context.Canceled):
 			fmt.Fprintf(os.Stderr, "[allseer] approval %s was settled elsewhere\n", req.ID)
+			redraw()
 			continue
 		default:
 			fmt.Fprintf(os.Stderr, "[allseer] no terminal (%v); answer with allseerctl approve %s\n", err, req.ID)
 			continue
 		}
-		if err := c.RespondApproval(ctx, decision.ApprovalResponse{RequestID: req.ID, Approved: ok}); err != nil {
+		// A denial ends the agent, and with it ctx, before the reply arrives.
+		answerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		err = c.RespondApproval(answerCtx, decision.ApprovalResponse{RequestID: req.ID, Approved: ok})
+		cancel()
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "[allseer] answering %s: %v\n", req.ID, err)
+		} else if ok {
+			redraw()
 		}
 	}
 }
+
+const approvalQuestion = "[allseer] let the agent go on? type yes or no: "
 
 // askWhilePending asks on the terminal for as long as the request is open. An
 // answer from allseerctl, the approval timeout or the end of the session
@@ -427,7 +443,7 @@ func askWhilePending(ctx context.Context, c *ipc.SocketClient, id string) (bool,
 			}
 		}
 	}()
-	return askTTY(askCtx, "[allseer] approve and resume? [y/N] ")
+	return askTTY(askCtx, approvalQuestion, true)
 }
 
 // watchDaemon stops the agent if the daemon stops answering, or answers without
@@ -497,11 +513,40 @@ func governs(err error) bool {
 	return errors.As(err, &pe) && pe.Code != ipc.ErrCodeStalled
 }
 
-func printEnvelope(r *ipc.CreateSessionResponse, quiet bool) {
+// missingFrom lists the settings the user's environment does not have yet, as
+// NAME=value. A variable the user set, to anything, is left alone.
+func missingFrom(environ []string, want map[string]string) []string {
+	set := map[string]bool{}
+	for _, e := range environ {
+		name, _, _ := strings.Cut(e, "=")
+		set[name] = true
+	}
+	var out []string
+	for k, v := range want {
+		if !set[k] {
+			out = append(out, k+"="+v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func printEnvelope(r *ipc.CreateSessionResponse, extra []string, quiet bool) {
 	env := r.Envelope
 	w := os.Stderr
 	fmt.Fprintf(w, "[allseer] session %s\n", r.SessionID)
-	fmt.Fprintf(w, "[allseer] task: %s (%s, confidence %.2f)\n", env.Intent.Summary, env.Intent.TaskType, env.Intent.Confidence)
+	if env.Intent.TaskType == intent.TaskTypeInteractive {
+		fmt.Fprintf(w, "[allseer] %s\n", env.Intent.Summary)
+	} else {
+		fmt.Fprintf(w, "[allseer] task: %s (%s, confidence %.2f)\n", env.Intent.Summary, env.Intent.TaskType, env.Intent.Confidence)
+	}
+	if r.Agent != "" {
+		fmt.Fprintf(w, "[allseer] agent: %s\n", r.Agent)
+	}
+	if len(extra) > 0 {
+		fmt.Fprintf(w, "[allseer] %s\n[allseer]   set for the agent: %s\n", r.EnvironmentReason, strings.Join(extra, " "))
+	}
+	fmt.Fprintf(w, "[allseer] this approval lasts until %s\n", env.ExpiresAt.Local().Format("Mon 15:04"))
 	for _, a := range env.Intent.Ambiguities {
 		fmt.Fprintf(w, "[allseer]   ambiguity: %s\n", a)
 	}

@@ -49,7 +49,7 @@ want drwx------ /var/lib/allseer
 
 # c is a config file and n is noreplace: an upgrade keeps an operator's edits.
 flags=$(q '[%{FILEFLAGS:fflags} %{FILENAMES}\n]')
-for c in /etc/allseer/allseerd.yaml /etc/allseer/rules.yaml /etc/allseer/sensitivity.yaml; do
+for c in /etc/allseer/allseerd.yaml /etc/allseer/rules.yaml /etc/allseer/sensitivity.yaml /etc/allseer/profiles/claude.yaml; do
   line=$(grep -E " ${c}\$" <<<"$flags" || true)
   [[ ${line%% *} == *c* && ${line%% *} == *n* ]] || fail "$c is not a noreplace config file"
 done

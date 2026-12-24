@@ -145,7 +145,7 @@
           "items": { "type": "string" }
         },
         "executables": {
-          "description": "Binaries that may be launched, matched against the resolved path.",
+          "description": "Binaries that may be launched, matched against the resolved path. On a filesystem grant, the only programs that may use the files, whatever other grants cover them.",
           "type": "array",
           "items": { "type": "string" }
         },

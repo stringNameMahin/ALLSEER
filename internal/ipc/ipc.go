@@ -118,6 +118,8 @@ type Server interface {
 
 // CreateSessionRequest asks the daemon to prepare a governed session.
 type CreateSessionRequest struct {
+	// Prompt is the task. Empty means the agent is started to work with, and
+	// the envelope comes from its profile and the workspace alone.
 	Prompt        string `json:"prompt"`
 	WorkspaceRoot string `json:"workspace_root"`
 
@@ -129,7 +131,8 @@ type CreateSessionRequest struct {
 	// AgentIdentity names the agent that will run.
 	AgentIdentity string `json:"agent_identity,omitempty"`
 
-	// Profile requests a specific envelope profile.
+	// Profile names the agent profile to use. Empty picks it by
+	// AgentIdentity, "none" uses none.
 	Profile string `json:"profile,omitempty"`
 
 	// Workspace is the structural context the shim gathered: languages, build
@@ -147,6 +150,14 @@ type CreateSessionResponse struct {
 
 	// RequiresApproval reports whether execution is blocked pending sign-off.
 	RequiresApproval bool `json:"requires_approval"`
+
+	// Agent is the title of the agent profile in use, empty without one.
+	Agent string `json:"agent,omitempty"`
+
+	// Environment is what the profile sets for the agent unless the user
+	// already did, and EnvironmentReason what it changes.
+	Environment       map[string]string `json:"environment,omitempty"`
+	EnvironmentReason string            `json:"environment_reason,omitempty"`
 
 	// Warnings are non-fatal concerns raised during generation: low analyzer
 	// confidence, ambiguities, or grants for capabilities no probe can observe.
@@ -278,6 +289,9 @@ type StatusResponse struct {
 
 	// PolicyVersion identifies the loaded rules.
 	PolicyVersion string `json:"policy_version,omitempty"`
+
+	// AgentProfiles names the agents the daemon knows.
+	AgentProfiles []string `json:"agent_profiles,omitempty"`
 
 	// WeakenedSafeguards are protections the loaded rules do not provide in the
 	// default mode. With any, protection is not full.

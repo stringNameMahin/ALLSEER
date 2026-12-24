@@ -124,6 +124,9 @@ type SessionStart struct {
 	// made by: their name, version and digest.
 	PolicyVersion string `json:"policy_version,omitempty"`
 
+	// Agent names the agent profile the envelope was built with.
+	Agent string `json:"agent,omitempty"`
+
 	// WeakenedSafeguards are protections the rules did not provide. With any,
 	// the session did not have full protection.
 	WeakenedSafeguards []string `json:"weakened_safeguards,omitempty"`

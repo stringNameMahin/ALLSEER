@@ -1678,6 +1678,16 @@ static __always_inline void capture_peer_address(struct allseer_connect_scratch 
 	parse_sockaddr(uaddr, addrlen, 1, &s->family, &s->dport, s->daddr);
 }
 
+/* names_no_destination reports a kernel-held address that says AF_UNSPEC. One
+ * that could not be read says nothing, and is not taken for it. */
+static __always_inline int names_no_destination(const void *addr, __s32 addrlen)
+{
+	__u16 family;
+
+	return addr && addrlen >= (__s32)sizeof(family) &&
+	       !bpf_probe_read_kernel(&family, sizeof(family), addr) && family == 0;
+}
+
 /* capture_unix_name copies the socket name out of the kernel's copy of an
  * AF_UNIX address, and returns the flags that say what it is. addrlen counts
  * the two bytes of family. The kernel has not terminated a pathname yet, so the
@@ -1921,6 +1931,10 @@ int connect_exit(struct trace_event_raw_sys_exit *ctx)
  * It never fires for a connect that failed before the kernel had a socket and
  * an address: a bad descriptor or an unreadable sockaddr. Those are the pair's
  * to report, which is the other half of why both exist.
+ *
+ * A connect whose address is AF_UNSPEC names no destination: it dissolves the
+ * socket's association and sends nothing. Name lookups do it between the
+ * addresses they compare. It is left out, on the word of the kernel's copy.
  */
 SEC("fentry/security_socket_connect")
 int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int addrlen)
@@ -1945,6 +1959,10 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 	 * an entry left by a dead thread whose TID this one inherited is not
 	 * this call's, and the record would otherwise be lost with it. */
 	key = bpf_get_current_pid_tgid();
+	if (names_no_destination(address, addrlen)) {
+		bpf_map_delete_elem(&connect_scratch, &key);
+		return 0;
+	}
 	s = bpf_map_lookup_elem(&connect_scratch, &key);
 	if (s && s->task_start_time == BPF_CORE_READ(task, start_boottime)) {
 		s->family = 0;

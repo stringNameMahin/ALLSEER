@@ -114,7 +114,8 @@ type Selector struct {
 	Protocols []string `json:"protocols,omitempty"`
 
 	// Executables constrains process.exec, matched against the resolved binary
-	// path.
+	// path. On a filesystem grant it names the only programs that may use the
+	// files, and closes them to every other program whatever else is granted.
 	Executables []string `json:"executables,omitempty"`
 
 	// ArgPatterns further constrains process.exec by command line. This is a
@@ -224,6 +225,10 @@ const (
 	// destination is judged as the target of a second event, a creation, which
 	// the collector derives from the same record.
 	AttrNewPath = "new_path"
+
+	// AttrProgram is the program that touched a file, matched against
+	// Selector.Executables on filesystem grants.
+	AttrProgram = "program"
 )
 
 // Catalog is the authoritative registry of known capabilities.

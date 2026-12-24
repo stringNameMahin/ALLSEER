@@ -324,7 +324,7 @@ func TestCheckDebRefusesAnIdentity(t *testing.T) {
 	files := func(maintainer string, extra map[string]string) map[string]string {
 		f := map[string]string{
 			"DEBIAN/control":                          control(maintainer),
-			"DEBIAN/conffiles":                        "/etc/allseer/allseerd.yaml\n/etc/allseer/rules.yaml\n/etc/allseer/sensitivity.yaml\n",
+			"DEBIAN/conffiles":                        "/etc/allseer/allseerd.yaml\n/etc/allseer/rules.yaml\n/etc/allseer/sensitivity.yaml\n/etc/allseer/profiles/claude.yaml\n",
 			"usr/bin/allseerd":                        "\x7fELF",
 			"usr/bin/allseer-shim":                    "\x7fELF",
 			"usr/bin/allseerctl":                      "\x7fELF",
@@ -333,6 +333,7 @@ func TestCheckDebRefusesAnIdentity(t *testing.T) {
 			"etc/allseer/allseerd.yaml":               "x: 1\n",
 			"etc/allseer/rules.yaml":                  "x: 1\n",
 			"etc/allseer/sensitivity.yaml":            "x: 1\n",
+			"etc/allseer/profiles/claude.yaml":        "x: 1\n",
 			"var/lib/allseer/.keep":                   "",
 		}
 		for k, v := range extra {

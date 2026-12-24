@@ -212,7 +212,7 @@ func lintEntry(g capability.Grant, role entryRole, field string) []ece.Issue {
 		case dimHosts:
 			issues = append(issues, lintHostPatterns(sel.Hosts, at, role)...)
 		case dimPorts:
-			issues = append(issues, lintPorts(sel.Ports, at, role)...)
+			issues = append(issues, lintPorts(sel, at, role)...)
 		case dimProtocols:
 			issues = append(issues, lintStrings(sel.Protocols, at, "protocol", role)...)
 		case dimArgs:
@@ -249,7 +249,7 @@ func lintEntry(g capability.Grant, role entryRole, field string) []ece.Issue {
 func applicableDimensions(d capability.Domain) []string {
 	switch d {
 	case capability.DomainFilesystem:
-		return []string{dimPaths}
+		return []string{dimPaths, dimExecutables}
 	case capability.DomainNetwork:
 		return []string{dimHosts, dimPorts, dimProtocols}
 	case capability.DomainProcess:
@@ -386,12 +386,14 @@ func lintHostPatterns(hosts []string, field string, role entryRole) []ece.Issue 
 // lintPorts checks Selector.Ports.
 //
 // An empty list means any port, so the only failure here is a list that is
-// non-empty and unsatisfiable. Zero is included: as an observed destination it
-// means the probe had nothing to report, never that a connection was made to
-// port zero.
-func lintPorts(ports []int, field string, role entryRole) []ece.Issue {
+// non-empty and unsatisfiable. Zero is one except for UDP, where a name lookup
+// "connects" to it to compare addresses.
+func lintPorts(sel capability.Selector, field string, role entryRole) []ece.Issue {
 	var issues []ece.Issue
-	for i, p := range ports {
+	for i, p := range sel.Ports {
+		if p == 0 && containsFold(sel.Protocols, "udp") {
+			continue
+		}
 		if !IsValidPort(p) {
 			issues = append(issues, ece.Issue{
 				Severity:   role.unmatchable(),

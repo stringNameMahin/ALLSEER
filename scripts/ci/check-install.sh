@@ -32,6 +32,7 @@ want "$libdir/allseer.bpf.o" 644
 want "$sysconfdir/allseerd.yaml" 644
 want "$sysconfdir/rules.yaml" 644
 want "$sysconfdir/sensitivity.yaml" 644
+want "$sysconfdir/profiles/claude.yaml" 644
 want "$unitdir/allseerd.service" 644
 [[ -d $root/var/lib/allseer ]] || fail "missing /var/lib/allseer"
 

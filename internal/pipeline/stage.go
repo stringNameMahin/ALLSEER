@@ -260,6 +260,7 @@ func (h *IndeterminateHandler) Handle(_ context.Context, pc *ProcessingContext, 
 	}
 	if pc.Event != nil {
 		d.EventID = pc.Event.ID
+		d.Process = actor(pc.Event)
 		if !pc.Event.WallClock.IsZero() {
 			d.Timestamp = pc.Event.WallClock
 		}

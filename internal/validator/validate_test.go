@@ -772,6 +772,7 @@ func everyOutcome(t *testing.T) []outcome {
 			fakeState{writes: 4}},
 		{"expired", expired, expiredEvent, nil},
 		{"unresolvable", base(), &event.Event{Capability: capability.KindFileWrite}, nil},
+		{"other program", private(), byProgram("/usr/bin/cat", "/home/u/.tool/token"), nil},
 	}
 
 	out := make([]outcome, 0, len(cases))

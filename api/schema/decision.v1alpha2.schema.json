@@ -28,6 +28,19 @@
     "event_id": { "type": "string" },
     "timestamp": { "type": "string", "format": "date-time" },
 
+    "process": {
+      "description": "The program that did it. Absent when the event named no process.",
+      "type": "object",
+      "required": ["pid"],
+      "additionalProperties": false,
+      "properties": {
+        "pid": { "type": "integer" },
+        "ppid": { "type": "integer" },
+        "comm": { "type": "string" },
+        "executable": { "type": "string" }
+      }
+    },
+
     "action": {
       "description": "The outcome the enforcement layer acts on.",
       "$ref": "ece.v1alpha1.schema.json#/$defs/action"

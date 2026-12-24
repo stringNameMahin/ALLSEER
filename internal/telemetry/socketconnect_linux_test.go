@@ -244,3 +244,49 @@ func TestRuntimeConnectReportsTheKernelsCopyOfTheAddress(t *testing.T) {
 		t.Errorf("result = %+v, want the pair's observed success", found[0].event.Result)
 	}
 }
+
+// A connect whose address says AF_UNSPEC dissolves the socket's association and
+// goes nowhere. The hook has the kernel's copy, so with it attached neither
+// reports one, and the next connect on the same thread is reported once. The
+// pair alone has only the process's word, and reports it.
+func TestRuntimeConnectThatNamesNoDestination(t *testing.T) {
+	none := make([]byte, 16)
+	for _, tc := range []struct {
+		name  string
+		progs []string
+		want  int
+	}{
+		{"pair and hook", []string{ProgConnectEnter, ProgConnectExit, ProgSocketConnect}, 0},
+		{"hook alone", []string{ProgSocketConnect}, 0},
+		{"pair alone", []string{ProgConnectEnter, ProgConnectExit}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, records := loadAndAttachPrograms(t, tc.progs...)
+			port := listenerPort(t, "tcp4", "127.0.0.1:0")
+			trackThisCgroup(t, l)
+			thread := newLockedThread(t)
+			for _, length := range []int{len(none), 2} {
+				if ret := thread.connectFrom(t, syscall.AF_INET, none, length); ret != 0 {
+					t.Fatalf("connect to AF_UNSPEC with %d bytes: %v", length, syscall.Errno(-ret))
+				}
+			}
+			requireNoScratchEntry(t, connectScratchMap(t, l), scratchKey(os.Getpid(), thread.tid), "after a connect that names nothing")
+			sa := sockaddrIn([4]byte{127, 0, 0, 1}, port)
+			if ret := thread.connectFrom(t, syscall.AF_INET, sa, len(sa)); ret != 0 {
+				t.Fatalf("connect: %v", syscall.Errno(-ret))
+			}
+			got := collectConnects(t, records, thread.tid, tc.want+2, 1500*time.Millisecond)
+			if len(got) != tc.want+1 {
+				t.Fatalf("%d records, want %d and the connect that followed", len(got), tc.want)
+			}
+			for _, r := range got[:tc.want] {
+				if r.event.Network.AddressFamily != "AF_UNSPEC" {
+					t.Errorf("family %q, want AF_UNSPEC", r.event.Network.AddressFamily)
+				}
+			}
+			if last := got[tc.want].event.Network; last.DestAddr != "127.0.0.1" || last.DestPort != int(port) {
+				t.Errorf("the connect that followed went to %s:%d, want 127.0.0.1:%d", last.DestAddr, last.DestPort, port)
+			}
+		})
+	}
+}

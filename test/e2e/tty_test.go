@@ -177,7 +177,7 @@ func stillRaw(t *testing.T, path string) {
 	}
 }
 
-const promptText = "approve and resume? [y/N]"
+const promptText = "let the agent go on? type yes or no:"
 
 // interactive is the default, and its prompt works on a terminal a TUI agent
 // has put in raw mode: Enter arrives as a carriage return and is accepted,
@@ -244,6 +244,52 @@ stty -a > %s`, fg, devTCP, marker, after)))
 			t.Fatal("the agent did not finish after approval")
 		}
 		stillRaw(t, after)
+	})
+
+	// What the user was typing for the agent is not an answer. The question is
+	// repeated until one comes, and the agent is told to paint its screen again.
+	t.Run("a line meant for the agent", func(t *testing.T) {
+		ws := workspace(t)
+		marker, winch, size := filepath.Join(ws, "finished"), filepath.Join(ws, "winch"), filepath.Join(ws, "size")
+		r := shimOnTTY(t, d.socket, ws, script(t, fmt.Sprintf(`trap 'echo x >> %s' WINCH
+stty raw -echo rows 24 cols 80
+(exec 3<>%s) 2>/dev/null
+sleep 2
+stty size > %s
+echo x > %s`, winch, devTCP, size, marker)))
+		sid := r.sessionID(t)
+		r.screen.waitFor(t, promptText, 20*time.Second)
+		for i, line := range []string{"/exit\r", "\r", "do it\r"} {
+			if _, err := r.master.Write([]byte(line)); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			for strings.Count(r.screen.String(), promptText) < i+2 {
+				if time.Now().After(deadline) {
+					t.Fatalf("the question was not repeated after %q:\n%s", line, r.screen.String())
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		if exists(marker) {
+			t.Fatal("the agent went on without an answer")
+		}
+		if _, err := r.master.Write([]byte("yes\r")); err != nil {
+			t.Fatal(err)
+		}
+		if code := r.wait(t, 20*time.Second); code != 0 || !exists(marker) {
+			t.Fatalf("exit %d, finished %v\n%s", code, exists(marker), r.screen.String())
+		}
+		if !exists(winch) {
+			t.Error("the agent was not told to paint its screen again")
+		}
+		if got := strings.TrimSpace(readFile(t, size)); got != "24 80" {
+			t.Errorf("the terminal is %s afterwards, want 24 80", got)
+		}
+		approvals := records[decision.Approval](t, d, decision.RecordApproval, sid)
+		if len(approvals) != 1 || !approvals[0].Approved {
+			t.Errorf("approval records = %+v, want one approval", approvals)
+		}
 	})
 
 	// Answered with allseerctl from elsewhere: the question is withdrawn and

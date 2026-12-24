@@ -82,15 +82,19 @@ intent:
     max_retries: 2
 
 envelope:
+  # One file per agent ALLSEER knows: its own programs, settings and service.
   profile_dir: /etc/allseer/profiles
   require_approval: true
   # The setting most likely to quietly disable the human-in-the-loop guarantee.
   # Zero disables auto-approval entirely; raise it only once envelope quality is
   # measured rather than assumed.
   auto_approve_below_risk: 0
+  # How long an approval lasts. After it, everything the agent does is asked
+  # about. The second is for an agent started without a task, to work with.
   default_ttl: 1h
-  # An envelope with fifty grants is not meaningfully constraining anything.
-  max_grants: 32
+  interactive_ttl: 12h
+  # An envelope with a hundred grants is not meaningfully constraining anything.
+  max_grants: 64
 
 risk:
   # Empty means all registered scorers.

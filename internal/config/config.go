@@ -114,7 +114,8 @@ type LLMConfig struct {
 
 // EnvelopeConfig configures ECE generation.
 type EnvelopeConfig struct {
-	// ProfileDir holds profile definitions.
+	// ProfileDir holds one file per agent ALLSEER knows, in the format of
+	// configs/profiles/claude.yaml. Empty means no agent is known.
 	ProfileDir string `json:"profile_dir" yaml:"profile_dir"`
 
 	// RequireApproval demands human sign-off before any envelope takes effect.
@@ -125,8 +126,14 @@ type EnvelopeConfig struct {
 	// to quietly disable the human-in-the-loop guarantee.
 	AutoApproveBelowRisk float64 `json:"auto_approve_below_risk" yaml:"auto_approve_below_risk"`
 
+	// DefaultTTL is how long an envelope derived from a task lasts.
 	DefaultTTL time.Duration `json:"default_ttl" yaml:"default_ttl"`
-	MaxGrants  int           `json:"max_grants" yaml:"max_grants"`
+
+	// InteractiveTTL is how long one lasts when the agent was started without
+	// a task, for a person to work with.
+	InteractiveTTL time.Duration `json:"interactive_ttl" yaml:"interactive_ttl"`
+
+	MaxGrants int `json:"max_grants" yaml:"max_grants"`
 }
 
 // RiskConfig configures risk scoring.

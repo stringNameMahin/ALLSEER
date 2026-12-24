@@ -49,6 +49,10 @@
           "description": "Name, version and digest of the rules every decision of the session was made by.",
           "type": "string"
         },
+        "agent": {
+          "description": "The agent profile the envelope was built with. Absent when the agent had none.",
+          "type": "string"
+        },
         "weakened_safeguards": {
           "description": "Protections the rules did not provide. With any, the session did not have full protection.",
           "type": "array",

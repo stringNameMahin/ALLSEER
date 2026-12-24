@@ -50,6 +50,10 @@ type MatchResult struct {
 
 	// Pattern is the path pattern that covered the target, where one did.
 	Pattern string
+
+	// OtherProgram reports that the path is covered, but only for programs
+	// this one is not, or is not known to be.
+	OtherProgram bool
 }
 
 // SelectorMatcher implements Matcher over the path and network matchers.
@@ -99,7 +103,15 @@ func (m *SelectorMatcher) Match(g capability.Grant, obs capability.Observation) 
 
 	switch domain {
 	case capability.DomainFilesystem:
-		return m.matchPaths(g.Selector.PathPatterns, obs.Target, "path")
+		path := m.matchPaths(g.Selector.PathPatterns, obs.Target, "path")
+		if !path.Matched || len(g.Selector.Executables) == 0 {
+			return path
+		}
+		if by := m.matchPaths(g.Selector.Executables, obs.Attributes[capability.AttrProgram], "program"); !by.Matched {
+			by.OtherProgram = true
+			return by
+		}
+		return path
 
 	case capability.DomainNetwork:
 		return m.matchNetwork(g.Selector, obs)

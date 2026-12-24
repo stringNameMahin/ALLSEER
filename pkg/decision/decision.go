@@ -25,6 +25,9 @@ type Decision struct {
 	EventID   string    `json:"event_id"`
 	Timestamp time.Time `json:"timestamp"`
 
+	// Process is the program that did it, nil when it is not known.
+	Process *Process `json:"process,omitempty"`
+
 	// Action is what the enforcement layer acts on.
 	Action ece.Action `json:"action"`
 
@@ -52,6 +55,31 @@ type Decision struct {
 	// distinction is critical for audit, since a "block" that was never
 	// enforced must not read as if it stopped something.
 	Enforced bool `json:"enforced"`
+}
+
+// Process names the program behind an event, for a reader asking who did it.
+type Process struct {
+	PID  int32  `json:"pid"`
+	PPID int32  `json:"ppid,omitempty"`
+	Comm string `json:"comm,omitempty"`
+
+	// Executable is the program's file, when it could be resolved.
+	Executable string `json:"executable,omitempty"`
+}
+
+// String quotes the name: the program chose it, and it is shown on a terminal.
+func (p *Process) String() string {
+	if p == nil {
+		return "an unknown process"
+	}
+	name := p.Executable
+	if name == "" {
+		name = p.Comm
+	}
+	if name == "" {
+		return fmt.Sprintf("process %d", p.PID)
+	}
+	return fmt.Sprintf("%q (process %d)", name, p.PID)
 }
 
 // MarshalJSON writes the decision with its record kind first, so a decision

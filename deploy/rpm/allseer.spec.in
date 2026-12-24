@@ -60,4 +60,6 @@ fi
 %config(noreplace) /etc/allseer/allseerd.yaml
 %config(noreplace) /etc/allseer/rules.yaml
 %config(noreplace) /etc/allseer/sensitivity.yaml
+%dir /etc/allseer/profiles
+%config(noreplace) /etc/allseer/profiles/claude.yaml
 %dir %attr(0700,root,root) /var/lib/allseer

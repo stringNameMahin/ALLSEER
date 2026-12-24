@@ -5,6 +5,11 @@
 telemetry:
   object_path: @LIBDIR@/allseer.bpf.o
 
+envelope:
+  # One file per agent ALLSEER knows. An agent without one still runs, and is
+  # asked about its own settings and connections.
+  profile_dir: @SYSCONFDIR@/profiles
+
 policy:
   rule_set_path: @SYSCONFDIR@/rules.yaml
   # interactive asks on the agent's terminal or through allseerctl approve.

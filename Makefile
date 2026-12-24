@@ -127,7 +127,7 @@ install: ## Install the release build (run make release first; DESTDIR and PREFI
 	install -D -m 0755 $(BIN_DIR)/allseerctl $(DESTDIR)$(BINDIR)/allseerctl
 	install -D -m 0644 $(BPF_DIR)/allseer.bpf.o $(DESTDIR)$(LIBDIR)/allseer.bpf.o
 	install -D -m 0644 configs/allseerd.example.yaml $(DESTDIR)$(DOCDIR)/allseerd.example.yaml
-	install -d -m 0755 $(DESTDIR)$(SYSCONFDIR) $(DESTDIR)$(UNITDIR)
+	install -d -m 0755 $(DESTDIR)$(SYSCONFDIR) $(DESTDIR)$(SYSCONFDIR)/profiles $(DESTDIR)$(UNITDIR)
 	install -d -m 0700 $(DESTDIR)$(STATEDIR)
 	$(SUBST) deploy/systemd/allseerd.service.in > $(DESTDIR)$(UNITDIR)/allseerd.service
 	chmod 0644 $(DESTDIR)$(UNITDIR)/allseerd.service
@@ -136,7 +136,8 @@ install: ## Install the release build (run make release first; DESTDIR and PREFI
 	@# this target must not write to when it runs as root.
 	@cfg=$$(mktemp); trap 'rm -f "$$cfg"' EXIT; $(SUBST) deploy/allseerd.yaml.in > "$$cfg"; \
 	for pair in $$cfg:allseerd.yaml configs/rules.default.yaml:rules.yaml \
-		configs/sensitivity.default.yaml:sensitivity.yaml; do \
+		configs/sensitivity.default.yaml:sensitivity.yaml \
+		$(foreach p,$(wildcard configs/profiles/*.yaml),$(p):profiles/$(notdir $(p))); do \
 		src=$${pair%%:*}; dst=$(DESTDIR)$(SYSCONFDIR)/$${pair##*:}; \
 		if [ -e "$$dst" ]; then echo "kept $$dst"; \
 		else install -m 0644 "$$src" "$$dst"; echo "installed $$dst"; fi; done
