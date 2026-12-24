@@ -179,7 +179,7 @@ func (l *BPFLoader) Load(ctx context.Context, objectPath string) error {
 	if err := checkABIVersion(objectPath, abi.ABIVersion); err != nil {
 		return err
 	}
-	if err := validateRingBufferSize(l.cfg.RingBufferSize); err != nil {
+	if err := CheckRingBufferSize(l.cfg.RingBufferSize); err != nil {
 		return err
 	}
 

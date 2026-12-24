@@ -88,7 +88,7 @@ func simpleRules() *policy.RuleSet {
 			{
 				ID: "denied", Description: "explicit denial", Priority: 100, Enabled: true,
 				Match:  policy.Condition{Verdicts: []decision.Verdict{decision.VerdictExplicitlyDenied}},
-				Action: ece.ActionBlock, Terminal: true,
+				Action: ece.ActionBlock,
 			},
 			{
 				ID: "expected", Description: "within envelope", Priority: 50, Enabled: true,
@@ -249,9 +249,6 @@ func TestDeniedEvent(t *testing.T) {
 	}
 	if pc.Decision.Action != ece.ActionBlock || pc.Decision.MatchedRule != "denied" {
 		t.Errorf("decision = %s via %s, want block via 'denied'", pc.Decision.Action, pc.Decision.MatchedRule)
-	}
-	if !pc.Outcome.Terminal {
-		t.Error("Terminal not carried from the outcome")
 	}
 	// A denied operation never spends a grant, and the decision must not name
 	// one: downstream reads MatchedGrant as "what covered this".
@@ -688,11 +685,10 @@ func TestDeterministic(t *testing.T) {
 
 // referenceResult is the shape the old evaluateStream produced.
 type referenceResult struct {
-	EventID  string
-	Verdict  decision.Verdict
-	RuleID   string
-	Action   ece.Action
-	Terminal bool
+	EventID string
+	Verdict decision.Verdict
+	RuleID  string
+	Action  ece.Action
 }
 
 // referenceLoop is the orchestration cmd/allseerctl/policy.go used to carry
@@ -724,7 +720,7 @@ func referenceLoop(t *testing.T, events []event.Event, env *ece.Envelope, engine
 
 		out = append(out, referenceResult{
 			EventID: e.ID, Verdict: res.Verdict,
-			RuleID: outcome.RuleID, Action: outcome.Action, Terminal: outcome.Terminal,
+			RuleID: outcome.RuleID, Action: outcome.Action,
 		})
 
 		if res.MatchedGrant != nil && res.Verdict == decision.VerdictWithinEnvelope {
@@ -816,7 +812,7 @@ func TestPipelineReproducesTheHandWrittenOrchestration(t *testing.T) {
 				}
 				got = append(got, referenceResult{
 					EventID: e.ID, Verdict: pc.Validation.Verdict,
-					RuleID: pc.Outcome.RuleID, Action: pc.Outcome.Action, Terminal: pc.Outcome.Terminal,
+					RuleID: pc.Outcome.RuleID, Action: pc.Outcome.Action,
 				})
 			}
 

@@ -151,6 +151,10 @@ type CreateSessionResponse struct {
 	// RequiresApproval reports whether execution is blocked pending sign-off.
 	RequiresApproval bool `json:"requires_approval"`
 
+	// Mode is the enforcement mode the session runs in, which can be stricter
+	// than the one asked for.
+	Mode policy.Mode `json:"mode"`
+
 	// Agent is the title of the agent profile in use, empty without one.
 	Agent string `json:"agent,omitempty"`
 
@@ -174,8 +178,19 @@ type ApproveEnvelopeRequest struct {
 	// miscalibrated.
 	Modifications []string `json:"modifications,omitempty"`
 
+	// Method says how the approval was given: ApprovedOnTerminal or
+	// ApprovedByFlag. It is the caller's word, and is recorded.
+	Method string `json:"method,omitempty"`
+
 	Reason string `json:"reason,omitempty"`
 }
+
+const (
+	// ApprovedOnTerminal: a person typed yes.
+	ApprovedOnTerminal = "terminal"
+	// ApprovedByFlag: the agent was started with approval given in advance.
+	ApprovedByFlag = "--yes"
+)
 
 // StatusResponse reports daemon health.
 // SelfTestResult is what the daemon's startup self-test established about the
@@ -296,6 +311,10 @@ type StatusResponse struct {
 	// WeakenedSafeguards are protections the loaded rules do not provide in the
 	// default mode. With any, protection is not full.
 	WeakenedSafeguards []string `json:"weakened_safeguards,omitempty"`
+
+	// UnwatchedRules are loaded rules about operations nothing observes, so
+	// they never apply.
+	UnwatchedRules []string `json:"unwatched_rules,omitempty"`
 
 	// Enforcer is what the active enforcer can actually do.
 	Enforcer decision.EnforcerCapabilities `json:"enforcer"`

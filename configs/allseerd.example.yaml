@@ -1,35 +1,23 @@
-# Example ALLSEER daemon configuration.
+# Every ALLSEER daemon setting, each at its built-in default.
 #
-# Every value here is a recommended starting point, not the eventual one. The
-# defaults are conservative in what they enforce (monitor mode) and strict in
-# what they observe (fail-closed on telemetry loss), because a governance system
-# has to earn the right to block. Run it in monitor mode until its
-# false-positive rate is known, then tighten.
-#
-# Layering: defaults < this file < environment < command line. Security-relevant
-# settings may only be restricted by later layers, never relaxed. An environment
-# variable must not be able to downgrade enforce mode to monitor, since the
-# environment is what a compromised agent is best positioned to influence.
+# A setting left out of your file keeps the value shown here, so write only what
+# you want to change. An unknown or misspelled setting is refused, and
+# `allseerd --check --config FILE` says so before you restart the service.
+# A change takes effect when the daemon restarts.
 
 daemon:
   socket_path: /run/allseer/allseerd.sock
-  # Socket permissions are the primary access control. Anyone who can write to
-  # this socket can create sessions, and therefore define what an agent may do.
-  socket_mode: 0660
-  state_dir: /var/lib/allseer
+  # Any local user may connect. The kernel tells the daemon who is calling, each
+  # user reaches only their own sessions, and an agent is refused everything.
+  socket_mode: 0666
   max_concurrent_sessions: 8
   # One user's share of those. Root is not bound by it.
   max_sessions_per_user: 4
   # A session whose agent has not started by then is ended. This is how long
   # the envelope approval prompt can wait.
   unstarted_session_ttl: 10m
-  shutdown_grace: 30s
-  # eBPF loading needs CAP_BPF and CAP_SYS_ADMIN; steady-state operation does
-  # not. Keeping them after attach is an unnecessary standing risk.
-  #
-  # Not implemented in this build: the daemon stays root for its lifetime.
-  # Setting either of these is refused at startup rather than ignored, so a
-  # deployment cannot believe privileges were dropped when they were not.
+  # Not built: the daemon stays root while it runs. Setting either of these is
+  # refused, so nobody believes privileges were dropped when they were not.
   drop_privileges: false
   # run_as_user: allseer
 
@@ -38,131 +26,70 @@ telemetry:
   # Memory the kernel keeps locked for records waiting to be read: 64 MiB, which
   # covers several agents starting at the same time. A session that loses a
   # record is stopped, so make this smaller only where one agent runs at a time.
-  # Must be a power-of-two multiple of the page size.
+  # A power of two, at most 1073741824.
   ring_buffer_size: 67108864
   event_channel_size: 65536
-  # Empty means attach everything. Narrowing this is the main lever for reducing
-  # overhead, paid for in blind spots. File opens (openat or file_open) and
-  # connects (connect or socket_connect) must stay: without them the daemon
-  # refuses to start.
+  # Empty means attach everything. Fewer probes cost less and leave blind spots.
+  # File opens (openat or file_open) and connects (connect or socket_connect)
+  # must stay: without them the daemon refuses to start.
   enabled_probes: []
+  # Not built: executables are not hashed.
   enable_binary_hashing: false
-  # Not implemented in this build: there is no DNS correlator, so a grant that
-  # names a hostname cannot match and connections reach policy by address.
+  # Not built: connections are judged by address, never by name.
   enable_dns_correlation: false
-  # A gap in telemetry means the system can no longer make sound statements
-  # about what the agent did, including "nothing bad happened". Halting is the
-  # honest response, and also the disruptive one.
+  # Stop a session when a record of what it did was lost. Without this, nothing
+  # can be said about what the agent did, including that nothing bad happened.
   fail_closed_on_drop: true
 
 intent:
-  # "rules" is deterministic and offline. "llm" is more accurate on novel
-  # phrasing. "hybrid" runs both and takes the intersection.
-  #
-  # Only "rules" is built. The LLM analyzer is deferred, so "llm" or "hybrid"
-  # would still run the rule analyzer and the file would be claiming otherwise.
+  # How the task is read. "rules" is the only one built; it works offline and
+  # gives the same answer every time.
   analyzer: rules
-  timeout: 20s
-  fallback_to_rules: true
-  # Removes invisible and direction-changing characters before analysis and
-  # flags text addressed to the governor ("ignore previous instructions").
-  # Flags appear as ambiguities on the envelope for the person approving it;
-  # the recorded prompt stays verbatim.
+  # Removes invisible and direction-changing characters from the prompt and
+  # flags text addressed to the governor ("ignore previous instructions"). The
+  # person approving the envelope sees the flags.
   enable_sanitizer: true
-  # Keep the prompt verbatim in the envelope, the session and the audit log.
-  # Off: the prompt is analyzed in memory and dropped once the envelope is
-  # generated, since it can hold anything a user pasted into it.
+  # Keep the prompt word for word in the envelope, the session and the audit
+  # log. Off, it is dropped once the envelope exists, since it can hold anything
+  # a user pasted into it.
   retain_prompt: false
-  llm:
-    provider: anthropic
-    model: claude-sonnet-5
-    # The key itself is never stored in config, so this file can be committed
-    # and shared without leaking credentials.
-    api_key_env: ANTHROPIC_API_KEY
-    max_tokens: 4096
-    timeout: 15s
-    max_retries: 2
 
 envelope:
   # One file per agent ALLSEER knows: its own programs, settings and service.
   profile_dir: /etc/allseer/profiles
+  # A person reads what an agent may do before it starts.
   require_approval: true
-  # The setting most likely to quietly disable the human-in-the-loop guarantee.
-  # Zero disables auto-approval entirely; raise it only once envelope quality is
-  # measured rather than assumed.
-  auto_approve_below_risk: 0
   # How long an approval lasts. After it, everything the agent does is asked
   # about. The second is for an agent started without a task, to work with.
   default_ttl: 1h
   interactive_ttl: 12h
-  # An envelope with a hundred grants is not meaningfully constraining anything.
+  # An envelope that allows a hundred things holds nobody to anything.
   max_grants: 64
 
 risk:
-  # Empty means all registered scorers.
-  enabled_scorers: []
-  # Keys are factor names as internal/risk emits them. Names that do not match a
-  # shipped factor are inert, which is why this list tracks the scorer set: it
-  # was written against the planned names and several of those changed as the
-  # scorers were built. Every name below now matches a shipped factor.
-  #
-  # privilege_change's own weight is already the capability catalog's grade for
-  # the kind — critical for priv.escalate, priv.setuid, priv.capset and
-  # priv.namespace, high for priv.seccomp — so a multiplier here scales a number
-  # the catalog chose. Raising it above 1.0 is a deployment saying its agents
-  # have even less business changing privilege than the catalog assumes.
-  scorer_weights:
-    sensitive_path: 1.0
-    sensitive_host: 1.0
-    uncorrelated_destination: 1.0
-    credential_access_egress: 2.0
-    workspace_escape: 0.8
-    novel_target: 0.6
-    violation_history: 0.6
-    privilege_change: 1.5
-  # Deployment-specific additions to the built-in list.
-  sensitive_paths:
-    - /etc/shadow
-    - /etc/sudoers
-    - ~/.ssh/**
-    - ~/.aws/**
-    - ~/.kube/config
-    - "**/.env"
-    - "**/.env.*"
-  # Both lists are deployment-specific *additions*. The shipped baseline lives
-  # in configs/sensitivity.default.yaml, which has a `paths` section and a
-  # `hosts` section; host patterns follow devdocs/network-matching.md's vocabulary
-  # and are not filesystem globs.
-  sensitive_hosts: []
-  thresholds:
-    low: 20
-    medium: 45
-    high: 70
-    critical: 90
-  # Baselines are valuable for the research contribution but add a poisoning
-  # surface: an attacker who can shape the baseline can normalize their own
-  # behavior. Off until that is addressed.
-  enable_baseline: false
+  # Which files and hosts are sensitive, and how much. Add your own there.
+  sensitivity_path: /etc/allseer/sensitivity.yaml
 
 policy:
+  # What happens after each verdict. A rule that can never match is refused.
   rule_set_path: /etc/allseer/rules.yaml
   # interactive freezes the agent on a risky action and asks its owner on the
-  # terminal or through `allseerctl approve`. Use monitor to evaluate (records,
-  # never interrupts) and enforce for unattended runs and CI (kills where
-  # interactive would ask). A session can ask for a stricter mode, never a
-  # weaker one, so monitor has to be chosen here or with allseerd --mode.
+  # terminal or through `allseerctl approve`. monitor records and never
+  # interrupts, which is for trying ALLSEER out. enforce ends the session where
+  # interactive would ask, for unattended runs and CI. A session can ask for a
+  # stricter mode, never a weaker one. Whatever the mode, the operation that
+  # raised the question has already happened.
   default_mode: interactive
-  hot_reload: true
   approval_timeout: 5m
-  # "deny" is the safe default, but a deny-on-timeout firing while the user is
-  # at lunch kills long-running tasks. A genuine tradeoff to make consciously.
+  # A question nobody answers is never approved, so "deny" is the only value.
   approval_timeout_action: deny
 
 audit:
   path: /var/lib/allseer/audit.jsonl
   format: jsonl
-  # Expensive, but necessary for research analysis and replay-based development.
-  record_all_events: false
+  # Record allowed operations too, about 4 to 10 MB for an agent session. Off,
+  # only what was not plainly allowed is kept.
+  record_all_events: true
   # Rotate before the log passes this size, keeping max_files rotated files
   # (audit.jsonl.1 is the newest) and deleting the oldest. max_size_mb 0
   # switches rotation off; max_files 0 keeps every rotated file. Decisions that
@@ -171,10 +98,11 @@ audit:
   # ordinary activity cannot push them out.
   max_size_mb: 100
   max_files: 10
-  # Not implemented in this build: rotated files are kept by count, not age.
+  # Not built: rotated files are kept by count, not by age.
   retention_days: 0
-  # Without this, a crash loses exactly the records most likely to matter.
-  sync_writes: true
+  # Wait for the disk after every record. Slower. Without it a power failure can
+  # lose the last records.
+  sync_writes: false
 
 # Diagnostics only; decisions go to the audit log. level is debug, info, warn
 # or error; format is text or json; output is stderr, stdout or an absolute

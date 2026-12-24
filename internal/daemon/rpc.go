@@ -441,6 +441,25 @@ func (d *Daemon) activeCount() int {
 	return n
 }
 
+// maxPrompt bounds what is analyzed before a session exists. No task needs
+// more.
+const maxPrompt = 64 << 10
+
+// homeOf returns the caller's home directory as the kernel reports paths under
+// it. Everything the envelope keeps an agent away from is named under it, so a
+// session without one would run with those protections missing.
+func (d *Daemon) homeOf(uid uint32) (string, error) {
+	home := filepath.Clean(d.host.Home(uid))
+	if !filepath.IsAbs(home) || home == "/" {
+		return "", ipc.Errorf(ipc.ErrCodeInvalidRequest,
+			"uid %d has no home directory in the user database, so which files hold its credentials is not known", uid)
+	}
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+	return home, nil
+}
+
 func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.CreateSessionRequest) (*ipc.CreateSessionResponse, error) {
 	// Nothing is governed on telemetry that has not been shown to report. A
 	// session started now would read as governed while the probe it depends on
@@ -465,6 +484,13 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	}
 	if req.Mode != "" && !config.ValidMode(req.Mode) {
 		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown mode %q", req.Mode)
+	}
+	if len(req.Prompt) > maxPrompt {
+		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "the prompt is %d bytes long; the most is %d", len(req.Prompt), maxPrompt)
+	}
+	home, err := d.homeOf(peer.UID)
+	if err != nil {
+		return nil, err
 	}
 	place, err := d.reserveSlot(peer)
 	if err != nil {
@@ -511,10 +537,10 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 	}
 	sid := envelope.NewSessionID(d.now())
 	res, err := d.generator.Generate(ctx, an, d.observableCatalog(), envelope.Params{
-		SessionID: sid, WorkspaceRoot: ws, Home: d.host.Home(peer.UID), Resolvers: d.resolvers,
+		SessionID: sid, WorkspaceRoot: ws, Home: home, Resolvers: d.resolvers,
 		Agent: agent, TTL: ttl, Now: d.now().UTC(), Unobservable: d.tel.Coverage().Unobservable,
 	})
-	if errors.Is(err, envelope.ErrBroadWorkspace) {
+	if errors.Is(err, envelope.ErrBroadWorkspace) || errors.Is(err, envelope.ErrUnusablePath) {
 		return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "%v", err)
 	}
 	if err != nil {
@@ -578,6 +604,7 @@ func (d *Daemon) createSession(ctx context.Context, peer ipc.Peer, req ipc.Creat
 		SessionID:        sid,
 		Envelope:         s.Envelope,
 		RequiresApproval: s.State == session.StateAwaitingApproval,
+		Mode:             mode,
 		Warnings:         warnings,
 	}
 	if agent != nil {
@@ -625,8 +652,12 @@ func (d *Daemon) approveEnvelope(ctx context.Context, peer ipc.Peer, req ipc.App
 		}
 		return d.endAndWait(ctx, req.SessionID, session.StateTerminated, reason)
 	}
+	method := req.Method
+	if method != ipc.ApprovedOnTerminal && method != ipc.ApprovedByFlag {
+		method = "not stated"
+	}
 	return d.manager.Approve(ctx, req.SessionID, ece.ApprovalRecord{
-		ApprovedBy: d.host.UserName(peer.UID), ApprovedAt: d.now().UTC(), Method: "allseer-shim", Modifications: req.Modifications,
+		ApprovedBy: d.host.UserName(peer.UID), ApprovedAt: d.now().UTC(), Method: method, Modifications: req.Modifications,
 	})
 }
 
@@ -817,6 +848,7 @@ func (d *Daemon) status() *ipc.StatusResponse {
 
 		PolicyVersion:      d.policyVersion,
 		AgentProfiles:      d.agents.Names(),
+		UnwatchedRules:     d.unwatched,
 		WeakenedSafeguards: policy.Weakened(context.Background(), d.policy, d.cfg.Policy.DefaultMode),
 	}
 }

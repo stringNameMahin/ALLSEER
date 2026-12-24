@@ -200,7 +200,7 @@ func TestUnescapeMountField(t *testing.T) {
 	}
 }
 
-func TestValidateRingBufferSize(t *testing.T) {
+func TestCheckRingBufferSize(t *testing.T) {
 	page := os.Getpagesize()
 	for _, tc := range []struct {
 		name string
@@ -214,14 +214,16 @@ func TestValidateRingBufferSize(t *testing.T) {
 		{"smaller than a page", page / 2, false},
 		{"power of two below a page", 512, false},
 		{"negative", -4096, false},
+		{"the most", 1 << 30, true},
+		{"more than the kernel takes, as 32 bits would read it", 1 << 32, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateRingBufferSize(tc.size)
+			err := CheckRingBufferSize(tc.size)
 			if tc.ok && err != nil {
-				t.Fatalf("validateRingBufferSize(%d) = %v, want nil", tc.size, err)
+				t.Fatalf("CheckRingBufferSize(%d) = %v, want nil", tc.size, err)
 			}
 			if !tc.ok && !errors.Is(err, ErrRingBufferSize) {
-				t.Fatalf("validateRingBufferSize(%d) = %v, want ErrRingBufferSize", tc.size, err)
+				t.Fatalf("CheckRingBufferSize(%d) = %v, want ErrRingBufferSize", tc.size, err)
 			}
 		})
 	}

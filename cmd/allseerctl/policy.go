@@ -98,14 +98,11 @@ type dryRunResult struct {
 	RuleID string     `json:"rule_id"`
 	Action ece.Action `json:"action"`
 
-	// Terminal reports that the rule ends the session when it fires.
-	Terminal bool `json:"terminal,omitempty"`
-
-	// WouldEnforce is what enforcement would have been asked to do in this
-	// mode. Enforced is always false and is emitted anyway: a consumer reading
-	// dry-run output alongside real decisions must see the field say so.
-	WouldEnforce bool `json:"would_enforce"`
-	Enforced     bool `json:"enforced"`
+	// Containment is what the daemon would do to the agent in this mode: none,
+	// freeze or kill. Enforced is always false and is emitted anyway: a consumer
+	// reading dry-run output alongside real decisions must see the field say so.
+	Containment policy.Containment `json:"containment"`
+	Enforced    bool               `json:"enforced"`
 
 	Reasoning []decision.ReasoningStep `json:"reasoning,omitempty"`
 }
@@ -170,16 +167,9 @@ func runPolicyDryRun(args []string) int {
 		return 1
 	}
 
-	// Linting happens before a single event is evaluated. A rule that cannot
-	// fire is the reason a dry-run comes back quieter than expected, and
-	// finding that out after reading a page of output is finding it out too
-	// late.
-	lint := policy.NewLinter().Lint(rs)
-	printLintIssues(os.Stderr, lint)
-	if blocking := policy.BlockingIssues(lint); len(blocking) > 0 {
-		fmt.Fprintf(os.Stderr, "\nallseerctl policy dry-run: %d rule(s) cannot fire; refusing to report a run under a policy that does not do what it says\n", len(blocking))
-		return 1
-	}
+	// The loader refused a rule that cannot fire. What is left is worth knowing
+	// before reading a page of output.
+	printLintIssues(os.Stderr, policy.LintRuleSet(rs))
 
 	engine, err := policy.NewEngine(rs)
 	if err != nil {
@@ -324,44 +314,21 @@ func evaluateStream(ctx context.Context, events <-chan event.Event, env *ece.Env
 		}
 
 		out = append(out, dryRunResult{
-			Sequence:     e.Sequence,
-			EventID:      e.ID,
-			Capability:   string(e.Capability),
-			Target:       targetOf(&e),
-			Verdict:      pc.Validation.Verdict,
-			Violations:   violationNames(pc.Validation),
-			Risk:         riskOf(pc.Risk),
-			RuleID:       pc.Outcome.RuleID,
-			Action:       pc.Outcome.Action,
-			Terminal:     pc.Outcome.Terminal,
-			WouldEnforce: wouldEnforce(mode, pc.Outcome.Action),
-			Enforced:     false,
-			Reasoning:    append(pc.Validation.Reasoning, pc.Outcome.Reasoning...),
+			Sequence:    e.Sequence,
+			EventID:     e.ID,
+			Capability:  string(e.Capability),
+			Target:      targetOf(&e),
+			Verdict:     pc.Validation.Verdict,
+			Violations:  violationNames(pc.Validation),
+			Risk:        riskOf(pc.Risk),
+			RuleID:      pc.Outcome.RuleID,
+			Action:      pc.Outcome.Action,
+			Containment: policy.ContainmentFor(mode, pc.Outcome.Action),
+			Enforced:    false,
+			Reasoning:   append(pc.Validation.Reasoning, pc.Outcome.Reasoning...),
 		})
 	}
 	return st, out, nil
-}
-
-// wouldEnforce reports whether enforcement would have been asked to act, given
-// the mode.
-//
-// Descriptive, not authoritative: the enforcement layer is M12, and this
-// encodes only the mode definitions the project already committed to. Monitor
-// and warn never intervene. Interactive suspends and asks, so both block and
-// request_approval reach enforcement. Enforce blocks without prompting, and
-// request_approval has no one to ask — which is why a CI rule set is expected
-// to collapse it to block rather than relying on this function to do it
-// silently.
-func wouldEnforce(mode policy.Mode, action ece.Action) bool {
-	switch mode {
-	case policy.ModeMonitor, policy.ModeWarn:
-		return false
-	case policy.ModeInteractive:
-		return action == ece.ActionBlock || action == ece.ActionRequestApproval
-	case policy.ModeEnforce:
-		return action == ece.ActionBlock
-	}
-	return false
 }
 
 func knownMode(m policy.Mode) bool {
@@ -453,10 +420,6 @@ func printResultsTable(results []dryRunResult) {
 	fmt.Fprintln(w, "SEQ\tCAPABILITY\tTARGET\tVERDICT\tRISK\tRULE\tACTION\tENFORCED")
 
 	for _, r := range results {
-		action := string(r.Action)
-		if r.Terminal {
-			action += " (terminal)"
-		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.Sequence,
 			r.Capability,
@@ -464,8 +427,8 @@ func printResultsTable(results []dryRunResult) {
 			r.Verdict,
 			formatRisk(r.Risk),
 			r.RuleID,
-			action,
-			formatEnforcement(r.WouldEnforce),
+			r.Action,
+			formatContainment(r.Containment),
 		)
 	}
 	_ = w.Flush()
@@ -483,14 +446,14 @@ func formatRisk(r *dryRunRisk) string {
 	return fmt.Sprintf("%.0f %s", r.Score, r.Level)
 }
 
-// formatEnforcement never prints a bare "yes". Nothing was enforced by this
+// formatContainment never prints a bare "yes". Nothing was enforced by this
 // command, and a column that read as though something had been would be the
 // same lie as a block that never happened.
-func formatEnforcement(would bool) string {
-	if would {
-		return "would-block"
+func formatContainment(c policy.Containment) string {
+	if c == policy.ContainNone {
+		return "advisory"
 	}
-	return "advisory"
+	return "would-" + string(c)
 }
 
 // printDryRunSummary reports what the run established and, as importantly,

@@ -101,13 +101,12 @@ func (e *RuleEngine) Evaluate(_ context.Context, req EvaluateRequest) (*Outcome,
 			continue
 		}
 		return &Outcome{
-			Action:   r.Action,
-			RuleID:   r.ID,
-			Terminal: r.Terminal,
+			Action: r.Action,
+			RuleID: r.ID,
 			Reasoning: []decision.ReasoningStep{{
 				Stage:      "policy",
 				Conclusion: fmt.Sprintf("rule %q matched, action %s", r.ID, r.Action),
-				Detail:     describeMatch(r, req),
+				Detail:     describeRequest(req),
 			}},
 		}, nil
 	}
@@ -461,16 +460,8 @@ func hasViolation(violations []validator.Violation, want []validator.ViolationTy
 	return false
 }
 
-// describeMatch summarizes the evidence a rule fired on, so the audit record
+// describeRequest summarizes the evidence a rule fired on, so the audit record
 // answers "why this rule" without the reader reconstructing the request.
-func describeMatch(r *Rule, req EvaluateRequest) string {
-	parts := []string{describeRequest(req)}
-	if r.Terminal {
-		parts = append(parts, "rule is terminal: the session ends after this action")
-	}
-	return strings.Join(parts, "; ")
-}
-
 func describeRequest(req EvaluateRequest) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "verdict %s", req.Validation.Verdict)

@@ -71,7 +71,7 @@ var (
 	// requires of a ring buffer map. Checked before anything is opened,
 	// because the kernel's own refusal arrives as a bare EINVAL out of
 	// bpf_object__load and names neither the map nor the field.
-	ErrRingBufferSize = errors.New("telemetry: ring buffer size must be a power of two and a multiple of the page size")
+	ErrRingBufferSize = errors.New("telemetry: ring buffer size must be a power of two, a multiple of the page size and at most 1 GiB")
 
 	// ErrNoCgroupV2: no cgroup2 filesystem is mounted.
 	//
@@ -85,19 +85,23 @@ var (
 	ErrNoCgroupV2 = errors.New("telemetry: no cgroup2 filesystem is mounted")
 )
 
-// validateRingBufferSize checks Config.RingBufferSize against what a
+// maxRingBufferSize is far more than any burst measured, and all of it is
+// locked memory.
+const maxRingBufferSize = 1 << 30
+
+// CheckRingBufferSize checks Config.RingBufferSize against what a
 // BPF_MAP_TYPE_RINGBUF requires: max_entries is the size in bytes and "must be
 // a power of two and a multiple of the page size; the kernel rejects the map at
 // creation otherwise", as bpf/include/allseer_maps.h puts it.
 //
 // Zero is accepted and means "keep ALLSEER_RINGBUF_BYTES", the value compiled
 // into the object.
-func validateRingBufferSize(size int) error {
+func CheckRingBufferSize(size int) error {
 	if size == 0 {
 		return nil
 	}
 	page := os.Getpagesize()
-	if size < page || size%page != 0 || size&(size-1) != 0 {
+	if size < page || size > maxRingBufferSize || size%page != 0 || size&(size-1) != 0 {
 		return fmt.Errorf("%w: got %d, page size is %d", ErrRingBufferSize, size, page)
 	}
 	return nil

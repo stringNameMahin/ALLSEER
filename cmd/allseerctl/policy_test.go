@@ -376,8 +376,8 @@ func TestDryRunEnforcesNothing(t *testing.T) {
 		}
 		if r.Action == ece.ActionBlock {
 			blocks++
-			if !r.WouldEnforce {
-				t.Errorf("%s: a block in enforce mode should report would_enforce", r.EventID)
+			if r.Containment != policy.ContainKill {
+				t.Errorf("%s: a block in enforce mode reports %q, want a kill", r.EventID, r.Containment)
 			}
 		}
 	}
@@ -410,8 +410,8 @@ func TestDryRunModeChangesEnforcementNotAction(t *testing.T) {
 				monitor[i].EventID, monitor[i].RuleID, monitor[i].Action,
 				enforce[i].RuleID, enforce[i].Action)
 		}
-		if monitor[i].WouldEnforce {
-			t.Errorf("%s: monitor mode reports it would enforce", monitor[i].EventID)
+		if monitor[i].Containment != policy.ContainNone {
+			t.Errorf("%s: monitor mode reports %q", monitor[i].EventID, monitor[i].Containment)
 		}
 	}
 }
@@ -708,37 +708,10 @@ func TestDryRunTableOutput(t *testing.T) {
 	}
 	// In monitor mode nothing would be enforced, and the column must not say
 	// anything that reads as though it had been.
-	if strings.Contains(out, "would-block") {
-		t.Errorf("monitor mode reported would-block:\n%s", out)
+	if strings.Contains(out, "would-") {
+		t.Errorf("monitor mode reported containment:\n%s", out)
 	}
 	if !strings.Contains(out, "advisory") {
 		t.Errorf("no advisory marker in output:\n%s", out)
-	}
-}
-
-func TestWouldEnforce(t *testing.T) {
-	cases := []struct {
-		mode   string
-		action ece.Action
-		want   bool
-	}{
-		{"monitor", ece.ActionBlock, false},
-		{"monitor", ece.ActionRequestApproval, false},
-		{"warn", ece.ActionBlock, false},
-		{"interactive", ece.ActionBlock, true},
-		{"interactive", ece.ActionRequestApproval, true},
-		{"interactive", ece.ActionWarn, false},
-		{"enforce", ece.ActionBlock, true},
-		// No human to prompt in enforce mode. A CI rule set is expected to
-		// collapse this to block itself, visibly, rather than have the CLI do
-		// it quietly.
-		{"enforce", ece.ActionRequestApproval, false},
-		{"enforce", ece.ActionAllow, false},
-	}
-
-	for _, tc := range cases {
-		if got := wouldEnforce(policy.Mode(tc.mode), tc.action); got != tc.want {
-			t.Errorf("wouldEnforce(%s, %s) = %v, want %v", tc.mode, tc.action, got, tc.want)
-		}
 	}
 }

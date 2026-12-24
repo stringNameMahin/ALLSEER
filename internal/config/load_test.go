@@ -4,9 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/stringNameMahin/ALLSEER/internal/policy"
 )
@@ -55,6 +59,59 @@ func TestLoadOverlaysAndRefusesUnknownKeys(t *testing.T) {
 	}
 	if _, err := (FileLoader{}).Load(context.Background(), empty); err != nil {
 		t.Fatalf("empty file: %v", err)
+	}
+}
+
+// The example says it shows every setting at its default, so it has to.
+func TestTheExampleShowsEveryDefault(t *testing.T) {
+	const path = "../../configs/allseerd.example.yaml"
+	c, err := (FileLoader{}).Load(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err1 := yaml.Marshal(c)
+	want, err2 := yaml.Marshal(Defaults())
+	if err1 != nil || err2 != nil || string(got) != string(want) {
+		t.Errorf("the example gives\n%s\nand the defaults are\n%s%v%v", got, want, err1, err2)
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var walk func(reflect.Type)
+	walk = func(typ reflect.Type) {
+		for i := range typ.NumField() {
+			f := typ.Field(i)
+			key, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+			if key == "-" || key == "" {
+				continue
+			}
+			if !regexp.MustCompile(`(?m)^\s*(# )?` + key + `:`).Match(text) {
+				t.Errorf("the example does not mention %s", key)
+			}
+			if f.Type.Kind() == reflect.Struct {
+				walk(f.Type)
+			}
+		}
+	}
+	walk(reflect.TypeOf(Config{}))
+	if len(Validate(c)) != 0 {
+		t.Errorf("the example is not clean: %+v", Validate(c))
+	}
+}
+
+func TestValidateRefusesValuesTheDaemonCannotUse(t *testing.T) {
+	for field, set := range map[string]func(*Config){
+		"telemetry.ring_buffer_size":   func(c *Config) { c.Telemetry.RingBufferSize = 1 << 32 },
+		"telemetry.event_channel_size": func(c *Config) { c.Telemetry.EventChannelSize = 0 },
+		"envelope.max_grants":          func(c *Config) { c.Envelope.MaxGrants = 0 },
+		"audit.format":                 func(c *Config) { c.Audit.Format = "cbor" },
+	} {
+		c := Defaults()
+		set(c)
+		if got := Fatal(Validate(c)); len(got) != 1 || got[0].Field != field {
+			t.Errorf("%s: %+v, want it refused", field, got)
+		}
 	}
 }
 
@@ -135,7 +192,7 @@ func TestUnimplementedSettingsAreReported(t *testing.T) {
 		{"dns correlation", func(c *Config) { c.Telemetry.EnableDNSCorrelation = true }, "telemetry.enable_dns_correlation", false},
 		{"binary hashing", func(c *Config) { c.Telemetry.EnableBinaryHashing = true }, "telemetry.enable_binary_hashing", false},
 		{"audit retention", func(c *Config) { c.Audit.RetentionDays = 90 }, "audit.retention_days", false},
-		{"llm analyzer", func(c *Config) { c.Intent.Analyzer = "hybrid" }, "intent.analyzer", false},
+		{"another analyzer", func(c *Config) { c.Intent.Analyzer = "llm" }, "intent.analyzer", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

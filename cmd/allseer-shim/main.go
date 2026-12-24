@@ -20,7 +20,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +84,7 @@ func run(args []string) int {
 		yes        = fs.Bool("yes", false, "Approve the envelope without asking (it is still printed)")
 		noTTY      = fs.Bool("no-tty-approvals", false, "Do not prompt on the terminal for runtime approvals; use allseerctl approve")
 		quiet      = fs.Bool("quiet", false, "Print less")
+		without    = fs.String("without-env", "", "Environment variables to keep from the agent, separated by commas")
 	)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -148,14 +148,20 @@ func run(args []string) int {
 	}
 	sid := resp.SessionID
 	abandon := func(why string) { cancelSession(client, sid, why) }
-	extra := missingFrom(os.Environ(), resp.Environment)
+	environ := withoutNames(os.Environ(), strings.Split(*without, ","))
+	extra := missingFrom(environ, resp.Environment)
 	printEnvelope(os.Stderr, resp, extra, *quiet)
+	if names := credentials(environ); len(names) > 0 {
+		note("the agent gets these from your shell, and they look like credentials: %s", strings.Join(names, ", "))
+		note("  it can use them and pass them on; keep one from it with: --without-env NAME")
+	}
 
 	if resp.RequiresApproval {
-		ok := *yes
+		ok, method := *yes, ipc.ApprovedByFlag
 		if *yes {
 			note("envelope approved by --yes")
 		} else {
+			method = ipc.ApprovedOnTerminal
 			ok, err = askTTY(ctx, "Approve this envelope and launch the agent? [y/N] ", false)
 			if code, interrupted := sig.aborted(); interrupted {
 				abandon("interrupted at the approval prompt")
@@ -166,7 +172,7 @@ func run(args []string) int {
 				return fail("approval needs a terminal or --yes: %v", err)
 			}
 		}
-		if err := client.ApproveEnvelope(ctx, ipc.ApproveEnvelopeRequest{SessionID: sid, Approved: ok}); err != nil {
+		if err := client.ApproveEnvelope(ctx, ipc.ApproveEnvelopeRequest{SessionID: sid, Approved: ok, Method: method}); err != nil {
 			abandon("recording the approval failed")
 			if code, interrupted := sig.aborted(); interrupted {
 				return code
@@ -195,7 +201,7 @@ func run(args []string) int {
 	}
 	child := exec.Command(self, append([]string{holdArg, "--", agentPath}, agent...)...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
-	child.Env = append(os.Environ(), extra...)
+	child.Env = append(environ, extra...)
 	child.ExtraFiles = []*os.File{gateR}
 	if err := child.Start(); err != nil {
 		_ = gateW.Close()
@@ -514,22 +520,13 @@ func governs(err error) bool {
 	return errors.As(err, &pe) && pe.Code != ipc.ErrCodeStalled
 }
 
-// missingFrom lists the settings the user's environment does not have yet, as
-// NAME=value. A variable the user set, to anything, is left alone.
-func missingFrom(environ []string, want map[string]string) []string {
-	set := map[string]bool{}
-	for _, e := range environ {
-		name, _, _ := strings.Cut(e, "=")
-		set[name] = true
-	}
-	var out []string
-	for k, v := range want {
-		if !set[k] {
-			out = append(out, k+"="+v)
-		}
-	}
-	sort.Strings(out)
-	return out
+// modeMeaning says what to expect in each mode. No operation is held back
+// while it is judged, so none of these may read as prevention.
+var modeMeaning = map[policy.Mode]string{
+	policy.ModeMonitor:     "everything is recorded and nothing is stopped",
+	policy.ModeWarn:        "everything is recorded and nothing is stopped",
+	policy.ModeInteractive: "after a risky operation the agent is paused and you are asked; after a forbidden one it is stopped",
+	policy.ModeEnforce:     "after a risky or forbidden operation the agent is stopped, without asking",
 }
 
 func printEnvelope(w io.Writer, r *ipc.CreateSessionResponse, extra []string, quiet bool) {
@@ -546,6 +543,7 @@ func printEnvelope(w io.Writer, r *ipc.CreateSessionResponse, extra []string, qu
 	if len(extra) > 0 {
 		fmt.Fprintf(w, "[allseer] %s\n[allseer]   set for the agent: %s\n", r.EnvironmentReason, strings.Join(extra, " "))
 	}
+	fmt.Fprintf(w, "[allseer] mode %s: %s\n", r.Mode, modeMeaning[r.Mode])
 	fmt.Fprintf(w, "[allseer] this approval lasts until %s\n", env.ExpiresAt.Local().Format("Mon 15:04"))
 	for _, a := range env.Intent.Ambiguities {
 		fmt.Fprintf(w, "[allseer]   ambiguity: %s\n", a)

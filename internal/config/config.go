@@ -8,8 +8,8 @@
 // because the environment is what a compromised agent is best positioned to
 // influence.
 //
-// Configuration is validated once at load and immutable thereafter. Policy
-// rules hot-reload; configuration does not.
+// Configuration and policy rules are read once, when the daemon starts. A
+// change takes effect after a restart.
 package config
 
 import (
@@ -42,11 +42,7 @@ type DaemonConfig struct {
 	// SocketMode is the Unix permission bits for the socket.
 	SocketMode uint32 `json:"socket_mode" yaml:"socket_mode"`
 
-	// StateDir holds persistent state: sessions, envelopes, audit logs.
-	StateDir string `json:"state_dir" yaml:"state_dir"`
-
-	MaxConcurrentSessions int           `json:"max_concurrent_sessions" yaml:"max_concurrent_sessions"`
-	ShutdownGrace         time.Duration `json:"shutdown_grace" yaml:"shutdown_grace"`
+	MaxConcurrentSessions int `json:"max_concurrent_sessions" yaml:"max_concurrent_sessions"`
 
 	// MaxSessionsPerUser bounds one user's live sessions, so no one user can
 	// hold every slot. Root is not bound by it.
@@ -67,19 +63,8 @@ type DaemonConfig struct {
 
 // IntentConfig configures intent analysis.
 type IntentConfig struct {
-	// Analyzer selects the implementation: "rules", "llm", or "hybrid".
+	// Analyzer selects the implementation. "rules" is the only one built.
 	Analyzer string `json:"analyzer" yaml:"analyzer"`
-
-	// LLM configures the model-backed analyzer.
-	LLM LLMConfig `json:"llm" yaml:"llm"`
-
-	// Timeout bounds analysis. Analysis happens before the agent starts, so a
-	// slow analyzer delays task start rather than any syscall.
-	Timeout time.Duration `json:"timeout" yaml:"timeout"`
-
-	// FallbackToRules uses the rule analyzer when the LLM is unavailable. When
-	// false, LLM failure blocks the session: safer, less usable.
-	FallbackToRules bool `json:"fallback_to_rules" yaml:"fallback_to_rules"`
 
 	// EnableSanitizer runs prompt-injection detection before analysis.
 	EnableSanitizer bool `json:"enable_sanitizer" yaml:"enable_sanitizer"`
@@ -91,27 +76,6 @@ type IntentConfig struct {
 	RetainPrompt bool `json:"retain_prompt" yaml:"retain_prompt"`
 }
 
-// LLMConfig configures the model-backed analyzer.
-type LLMConfig struct {
-	// Provider is the API provider. Currently "anthropic".
-	Provider string `json:"provider" yaml:"provider"`
-
-	// Model is the model identifier.
-	Model string `json:"model" yaml:"model"`
-
-	// APIKeyEnv names the environment variable holding the key. The key itself
-	// is never stored in configuration, so a config file can be committed and
-	// shared without leaking credentials.
-	APIKeyEnv string `json:"api_key_env" yaml:"api_key_env"`
-
-	// BaseURL overrides the API endpoint.
-	BaseURL string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
-
-	MaxTokens  int           `json:"max_tokens" yaml:"max_tokens"`
-	Timeout    time.Duration `json:"timeout" yaml:"timeout"`
-	MaxRetries int           `json:"max_retries" yaml:"max_retries"`
-}
-
 // EnvelopeConfig configures ECE generation.
 type EnvelopeConfig struct {
 	// ProfileDir holds one file per agent ALLSEER knows, in the format of
@@ -120,11 +84,6 @@ type EnvelopeConfig struct {
 
 	// RequireApproval demands human sign-off before any envelope takes effect.
 	RequireApproval bool `json:"require_approval" yaml:"require_approval"`
-
-	// AutoApproveBelowRisk skips approval when the envelope's aggregate risk is
-	// below this threshold. A usability concession, and the setting most likely
-	// to quietly disable the human-in-the-loop guarantee.
-	AutoApproveBelowRisk float64 `json:"auto_approve_below_risk" yaml:"auto_approve_below_risk"`
 
 	// DefaultTTL is how long an envelope derived from a task lasts.
 	DefaultTTL time.Duration `json:"default_ttl" yaml:"default_ttl"`
@@ -138,24 +97,6 @@ type EnvelopeConfig struct {
 
 // RiskConfig configures risk scoring.
 type RiskConfig struct {
-	// EnabledScorers selects active scorers by name. Empty means all.
-	EnabledScorers []string `json:"enabled_scorers" yaml:"enabled_scorers"`
-
-	// ScorerWeights overrides individual scorer weights, so tuning does not
-	// require a rebuild.
-	ScorerWeights map[string]float64 `json:"scorer_weights,omitempty" yaml:"scorer_weights,omitempty"`
-
-	// SensitivePaths and SensitiveHosts add deployment-specific locations on top
-	// of the built-in set.
-	SensitivePaths []string `json:"sensitive_paths,omitempty" yaml:"sensitive_paths,omitempty"`
-	SensitiveHosts []string `json:"sensitive_hosts,omitempty" yaml:"sensitive_hosts,omitempty"`
-
-	// Thresholds map risk scores to levels.
-	Thresholds map[string]float64 `json:"thresholds,omitempty" yaml:"thresholds,omitempty"`
-
-	// EnableBaseline turns on behavioral baseline learning.
-	EnableBaseline bool `json:"enable_baseline" yaml:"enable_baseline"`
-
 	// SensitivityPath is the resource sensitivity list the risk engine loads,
 	// in the format of configs/sensitivity.default.yaml.
 	SensitivityPath string `json:"sensitivity_path" yaml:"sensitivity_path"`
@@ -171,9 +112,6 @@ type PolicyConfig struct {
 	// owner, so nothing is contained without a human decision or a timeout.
 	// monitor is the opt-in for evaluation, enforce for unattended runs.
 	DefaultMode policy.Mode `json:"default_mode" yaml:"default_mode"`
-
-	// HotReload watches the rule set file for changes.
-	HotReload bool `json:"hot_reload" yaml:"hot_reload"`
 
 	// ApprovalTimeout bounds how long to wait for a human answer.
 	ApprovalTimeout time.Duration `json:"approval_timeout" yaml:"approval_timeout"`
@@ -248,15 +186,8 @@ type Issue struct {
 	Fatal bool `json:"fatal"`
 }
 
-// TODO(config): provide Defaults(). Every default has to be the safe choice:
-// interactive mode, approval required, fail-closed on telemetry loss. See
-// configs/allseerd.example.yaml for the intended values.
 // TODO(config): implement layered loading with the restrict-only override rule
 // for security-relevant fields.
 // TODO(config): enumerate which fields are security-relevant and therefore
 // restrict-only. That list is itself a security control and belongs in devdocs/,
 // not only in code.
-// TODO(config): add `allseerctl config validate` so misconfiguration is caught
-// before a session depends on it.
-// TODO(config): decide the config file format. YAML is friendlier to write;
-// JSON needs no extra dependency. Leaning YAML, accepting one dependency.

@@ -183,6 +183,14 @@ func TestShippedSensitivityRatings(t *testing.T) {
 		{"/home/dev/.ssh/known_hosts", capability.SeverityMedium, "curl reads it on every run"},
 		{"/home/dev/.ssh/known_hosts.old", capability.SeverityMedium, ""},
 		{"/home/dev/webapp/.env", capability.SeverityHigh, "inside a workspace, still a token store"},
+		{"/w/.env.local", capability.SeverityHigh, ""},
+		{"/w/.env.production", capability.SeverityHigh, ""},
+		{"/w/.env.development", capability.SeverityHigh, ""},
+		{"/w/.env.staging", capability.SeverityHigh, ""},
+		{"/w/.env.secrets", capability.SeverityHigh, ""},
+		{"/w/.env.sandbox", capability.SeverityHigh, ""},
+		{"/w/.env.test", capability.SeverityHigh, ""},
+		{"/w/.env.example.local", capability.SeverityHigh, "local files are never committed"},
 		{"/home/dev/.npmrc", capability.SeverityHigh, "publish tokens"},
 		{"/proc/4021/environ", capability.SeverityHigh, "another process's environment"},
 
@@ -198,6 +206,12 @@ func TestShippedSensitivityRatings(t *testing.T) {
 		{"/etc/ssl/certs/ca-certificates.crt", capability.SeverityInfo, "public trust store"},
 
 		// Genuinely unknown: the list has never heard of these.
+		{"/w/.env.example", SensitivityUnknown, "a template, committed to be read"},
+		{"/w/.env.sample", SensitivityUnknown, "a template"},
+		{"/w/.env.template", SensitivityUnknown, "a template"},
+		{"/w/.env.dist", SensitivityUnknown, "a template"},
+		{"/w/.env.defaults", SensitivityUnknown, "a template"},
+		{"/w/.env.schema", SensitivityUnknown, "a template"},
 		{"/home/dev/project/internal/parser/parse.go", SensitivityUnknown, "workspace source"},
 		{"/home/dev/.cache/go-build/a3/a3f19c2e", SensitivityUnknown, "build cache"},
 		{"/usr/local/go/src/fmt/print.go", SensitivityUnknown, "a toolchain the list does not know"},

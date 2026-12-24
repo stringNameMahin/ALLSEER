@@ -68,14 +68,11 @@ func (e *Enforcer) react(ctx context.Context, d decision.Decision) decision.Deci
 		return d
 	}
 
-	switch b.Mode {
-	case policy.ModeMonitor, policy.ModeWarn:
+	switch policy.ContainmentFor(b.Mode, d.Action) {
+	case policy.ContainNone:
 		return note(d, false, fmt.Sprintf("%s mode: recorded, not applied", b.Mode))
 
-	case policy.ModeInteractive:
-		if d.Action == ece.ActionBlock {
-			return e.terminate(ctx, d, "blocked by policy")
-		}
+	case policy.ContainFreeze:
 		if err := e.suspend(ctx, d.SessionID); err != nil {
 			e.d.log.Error("freezing session for approval failed; terminating instead",
 				"session", d.SessionID, "err", err)
@@ -85,8 +82,11 @@ func (e *Enforcer) react(ctx context.Context, d decision.Decision) decision.Deci
 		e.d.approvals.open(d)
 		return d
 
-	case policy.ModeEnforce:
-		return e.terminate(ctx, d, fmt.Sprintf("%s in enforce mode, with no human to ask", d.Action))
+	case policy.ContainKill:
+		if b.Mode == policy.ModeEnforce {
+			return e.terminate(ctx, d, fmt.Sprintf("%s in enforce mode, with no human to ask", d.Action))
+		}
+		return e.terminate(ctx, d, "blocked by policy")
 	}
 	return d
 }

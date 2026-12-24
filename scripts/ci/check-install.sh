@@ -40,11 +40,12 @@ if grep -q '@[A-Z]*@' "$root$sysconfdir/allseerd.yaml" "$root$unitdir/allseerd.s
   fail "a placeholder was not substituted"
 fi
 
-# The installed configuration must load cleanly. A warning here would be one
-# every operator sees on every start.
-out=$("$root$bindir/allseerd" --check --config "$root$sysconfdir/allseerd.yaml" 2>&1) ||
+# The installed configuration, and the files it names, must load cleanly. A
+# warning here would be one every operator sees on every start.
+out=$("$root$bindir/allseerd" --check --config "$root$sysconfdir/allseerd.yaml" --rules "$root$sysconfdir/rules.yaml" \
+  --sensitivity "$root$sysconfdir/sensitivity.yaml" --profiles "$root$sysconfdir/profiles" 2>&1) ||
   fail "allseerd --check failed: $out"
-if [[ $out != "configuration OK" ]]; then
+if [[ $(tail -1 <<<"$out") != *" OK" || $out == *"level=WARN"* || $out == *"level=ERROR"* ]]; then
   fail "the installed configuration is not clean: $out"
 fi
 

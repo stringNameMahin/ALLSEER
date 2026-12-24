@@ -2,6 +2,9 @@ package policy
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +71,37 @@ func TestShippedRuleSetLintsClean(t *testing.T) {
 }
 
 // --- impossible conditions --------------------------------------------------
+
+// A rule file whose rules can never match is refused with the reason.
+func TestTheLoaderRefusesDeadRules(t *testing.T) {
+	const file = "name: x\nversion: \"1\"\ndefault_action: warn\nrules:\n  - {id: typo, description: d, priority: 1, enabled: %s, match: {verdicts: [outside_envelop]}, action: block}\n"
+	_, err := parseRuleSet(fmt.Appendf(nil, file, "true"), "f.yaml")
+	if !errors.Is(err, ErrDeadRule) || !strings.Contains(err.Error(), "typo: ") || !strings.Contains(err.Error(), "outside_envelop") {
+		t.Errorf("err = %v, want the rule and the misspelled verdict", err)
+	}
+	if _, err := parseRuleSet(fmt.Appendf(nil, file, "false"), "f.yaml"); err != nil {
+		t.Errorf("a rule that is switched off: %v", err)
+	}
+}
+
+func TestUnwatchedRules(t *testing.T) {
+	r := func(id string, c Condition) Rule { return rule(id, 1, ece.ActionBlock, c) }
+	off := r("off", Condition{Capabilities: []capability.Kind{capability.KindFileDelete}})
+	off.Enabled = false
+	rs := set(ece.ActionWarn,
+		r("any", Condition{}),
+		r("deletes", Condition{Capabilities: []capability.Kind{capability.KindFileDelete}}),
+		r("reads or deletes", Condition{Capabilities: []capability.Kind{capability.KindFileDelete, capability.KindFileRead}}),
+		r("kernel", Condition{Domains: []capability.Domain{capability.DomainKernel}}),
+		r("files", Condition{Domains: []capability.Domain{capability.DomainFilesystem}}),
+		off)
+	if got := Unwatched(rs, []capability.Kind{capability.KindFileRead}); !slices.Equal(got, []string{"deletes", "kernel"}) {
+		t.Errorf("got %q, want the rules about deletes and the kernel", got)
+	}
+	if got := Unwatched(rs, nil); len(got) != 4 {
+		t.Errorf("with nothing observed: %q, want four", got)
+	}
+}
 
 func TestLintImpossibleConditions(t *testing.T) {
 	cases := []struct {

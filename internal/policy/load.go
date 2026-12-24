@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,7 +23,7 @@ import (
 // envelope side, and it gets the same answer: refuse at admission, while a
 // human is looking.
 //
-// So this loader is deliberately strict in four ways, each covering a defect
+// So this loader is deliberately strict in five ways, each covering a defect
 // that is otherwise invisible at runtime:
 //
 //   - Unknown fields are rejected. A typo in a condition key is not a rule that
@@ -35,6 +36,8 @@ import (
 //     the file.
 //   - The result is admitted through the same checks the engine applies, so a
 //     rule set that loads is a rule set that runs.
+//   - A rule that can never match, such as one naming a verdict that does not
+//     exist, is refused with what is wrong with it.
 //
 // YAML stays inside this file. The evaluator knows nothing about the format the
 // rules arrived in, which is what keeps its semantics testable without a
@@ -46,6 +49,9 @@ import (
 // policy because a daemon starting with an empty rule set would fall through to
 // the default action on every event, which looks like a working system.
 var ErrNoRules = errors.New("policy: rule set file is empty")
+
+// ErrDeadRule reports a rule that can never match anything.
+var ErrDeadRule = errors.New("policy: a rule can never match")
 
 // FileLoader reads rule sets from the filesystem. It implements Loader.
 //
@@ -138,6 +144,15 @@ func parseRuleSet(data []byte, source string) (*RuleSet, error) {
 	// surfaces at daemon start.
 	if _, err := compile(rs.Rules, rs.DefaultAction); err != nil {
 		return nil, fmt.Errorf("%w (in %s)", err, source)
+	}
+	// A rule that can never match reads like protection and is none, so the
+	// typing error behind it is refused here rather than found out later.
+	if dead := BlockingIssues(LintRuleSet(&rs)); len(dead) > 0 {
+		var b strings.Builder
+		for _, i := range dead {
+			fmt.Fprintf(&b, "\n  %s: %s", i.RuleID, i.Message)
+		}
+		return nil, fmt.Errorf("%w in %s:%s", ErrDeadRule, source, b.String())
 	}
 	rs.Digest = fmt.Sprintf("%x", sha256.Sum256(data))
 

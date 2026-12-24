@@ -174,6 +174,7 @@ deb: ## Build a .deb from the release build (run make release first; needs dpkg-
 	$(MAKE) install DESTDIR=$(CURDIR)/$(DEB_ROOT) PREFIX=/usr
 	install -d $(DEB_ROOT)/DEBIAN
 	sed -e 's|@VERSION@|$(DEB_VERSION)|' -e 's|@ARCH@|$(DEB_ARCH)|' -e 's|@MAINTAINER@|$(MAINTAINER)|' \
+		-e "s|@LIBC@|$$(./scripts/ci/libc-version.sh $(DEB_ROOT)/usr/bin/*)|" \
 		deploy/debian/control.in > $(DEB_ROOT)/DEBIAN/control
 	install -m 0644 deploy/debian/conffiles $(DEB_ROOT)/DEBIAN/conffiles
 	install -m 0755 deploy/debian/postinst deploy/debian/prerm deploy/debian/postrm $(DEB_ROOT)/DEBIAN/

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/stringNameMahin/ALLSEER/internal/validator"
@@ -432,6 +433,27 @@ func matchesEverything(c Condition) bool {
 		len(c.ViolationTypes) == 0 && len(c.RiskLevels) == 0 && len(c.TaskTypes) == 0 &&
 		len(c.PathPatterns) == 0 && len(c.Hosts) == 0 &&
 		c.MinRiskScore == nil && c.MaxRiskScore == nil && c.MinConfidence == nil
+}
+
+// Unwatched returns the enabled rules that cannot fire because nothing they
+// are about is observed: every operation they name is one no probe reports.
+func Unwatched(rs *RuleSet, observed []capability.Kind) []string {
+	var out []string
+	for _, r := range rs.Rules {
+		if !r.Enabled || len(r.Match.Capabilities) == 0 && len(r.Match.Domains) == 0 {
+			continue
+		}
+		watched := false
+		for _, k := range observed {
+			d, _ := capability.DomainOf(k)
+			watched = watched || (len(r.Match.Capabilities) == 0 || slices.Contains(r.Match.Capabilities, k)) &&
+				(len(r.Match.Domains) == 0 || slices.Contains(r.Match.Domains, d))
+		}
+		if !watched {
+			out = append(out, r.ID)
+		}
+	}
+	return out
 }
 
 // RiskConditioned reports whether a rule's outcome depends on a risk

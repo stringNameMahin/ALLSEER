@@ -27,11 +27,9 @@ func Defaults() *Config {
 			// Authorization is by SO_PEERCRED per request, not by file mode, so
 			// any local user may connect and govern their own processes.
 			SocketMode:            0o666,
-			StateDir:              "/var/lib/allseer",
 			MaxConcurrentSessions: 8,
 			MaxSessionsPerUser:    4,
 			UnstartedSessionTTL:   10 * time.Minute,
-			ShutdownGrace:         30 * time.Second,
 		},
 		Telemetry: telemetry.Config{
 			ObjectPath:       "/usr/lib/allseer/allseer.bpf.o",
@@ -41,8 +39,6 @@ func Defaults() *Config {
 		},
 		Intent: IntentConfig{
 			Analyzer:        "rules",
-			Timeout:         20 * time.Second,
-			FallbackToRules: true,
 			EnableSanitizer: true,
 		},
 		Envelope: EnvelopeConfig{
@@ -139,6 +135,18 @@ func Validate(c *Config) []Issue {
 	if c.Telemetry.ObjectPath == "" {
 		fatal("telemetry.object_path", "is required")
 	}
+	if err := telemetry.CheckRingBufferSize(c.Telemetry.RingBufferSize); err != nil {
+		fatal("telemetry.ring_buffer_size", "%v", err)
+	}
+	if c.Telemetry.EventChannelSize <= 0 {
+		fatal("telemetry.event_channel_size", "must be positive")
+	}
+	if c.Envelope.MaxGrants <= 0 {
+		fatal("envelope.max_grants", "must be positive")
+	}
+	if c.Audit.Format != "jsonl" {
+		fatal("audit.format", "only \"jsonl\" is built, got %q", c.Audit.Format)
+	}
 	if !ValidMode(c.Policy.DefaultMode) {
 		fatal("policy.default_mode", "unknown mode %q", c.Policy.DefaultMode)
 	}
@@ -175,9 +183,6 @@ func Validate(c *Config) []Issue {
 	}
 	if !c.Envelope.RequireApproval {
 		warn("envelope.require_approval", "disabled: envelopes are sealed without a human reading them")
-	}
-	if c.Envelope.AutoApproveBelowRisk > 0 {
-		warn("envelope.auto_approve_below_risk", "set: some envelopes are approved without a human")
 	}
 	out = append(out, unimplemented(c)...)
 	return out
@@ -222,9 +227,8 @@ func unimplemented(c *Config) []Issue {
 	if c.Audit.RetentionDays > 0 {
 		ignored("audit.retention_days", "rotated audit files are kept by count (max_files), not by age")
 	}
-	if c.Intent.Analyzer == "llm" || c.Intent.Analyzer == "hybrid" {
-		ignored("intent.analyzer",
-			"only the deterministic rule analyzer is built, and it is what runs whatever this says")
+	if c.Intent.Analyzer != "rules" {
+		refuse("intent.analyzer", fmt.Sprintf("only \"rules\" is built, got %q", c.Intent.Analyzer))
 	}
 	return out
 }

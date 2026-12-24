@@ -84,7 +84,7 @@ func deb(t *testing.T, files map[string]string) string {
 
 func control(maintainer string) string {
 	return "Package: allseer\nVersion: 1.0\nArchitecture: all\nMaintainer: " + maintainer +
-		"\nDepends: libc6\nDescription: test\n test package\n"
+		"\nDepends: libc6 (>= 2.38), zlib1g\nDescription: test\n test package\n"
 }
 
 func gzipped(t *testing.T, s string) string {
@@ -364,6 +364,7 @@ func TestCheckDebRefusesAnIdentity(t *testing.T) {
 		{"address as Maintainer", files("Someone <"+leak+">", nil), 1},
 		{"another Maintainer", files("Someone Else", nil), 1},
 		{"address in the payload", files(placeholder, map[string]string{"etc/allseer/rules.yaml": "# " + leak + "\n"}), 1},
+		{"no libc version", files(placeholder, map[string]string{"DEBIAN/control": strings.Replace(control(placeholder), " (>= 2.38)", "", 1)}), 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

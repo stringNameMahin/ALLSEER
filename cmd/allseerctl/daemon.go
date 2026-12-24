@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -57,19 +58,47 @@ func die(format string, a ...any) int {
 	return 1
 }
 
+// Exit codes of status, for scripts and monitoring.
+const (
+	exitUnhealthy = 3 // agents are not being watched as they should be
+	exitReduced   = 4 // working, with less protection than a full install gives
+)
+
+// healthCode turns a status into an exit code.
+func healthCode(st *ipc.StatusResponse) int {
+	switch {
+	case !st.TelemetryHealthy || !st.SelfTest.Passed || !st.Coverage.FloorIntact:
+		return exitUnhealthy
+	case st.Coverage.Degraded || st.AuditErrors > 0 || len(st.WeakenedSafeguards) > 0:
+		return exitReduced
+	}
+	return 0
+}
+
 func runStatus(args []string) int {
-	f := newDaemonFlags("status", "status [-json]")
+	f := newDaemonFlags("status", "status [-json]\n\nExits 0 when all is well, 1 when the daemon does not answer, 3 when it is\n"+
+		"unhealthy and 4 when it works with reduced protection.")
 	if f.fs.Parse(args) != nil {
 		return 2
 	}
-	st, err := f.client().Status(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := f.client().Status(ctx)
 	if err != nil {
 		return die("%v", err)
 	}
 	if *f.asJSON {
-		return printJSONValue(st)
+		if code := printJSONValue(st); code != 0 {
+			return code
+		}
+		return healthCode(st)
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	printStatus(os.Stdout, st)
+	return healthCode(st)
+}
+
+func printStatus(out io.Writer, st *ipc.StatusResponse) {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "daemon\t%s (protocol %s), up %s\n", st.Version, st.ProtocolVersion, time.Duration(st.Uptime*float64(time.Second)).Round(time.Second))
 	fmt.Fprintf(w, "default mode\t%s\n", st.Mode)
 	if st.PolicyVersion != "" {
@@ -83,6 +112,9 @@ func runStatus(args []string) int {
 	for _, s := range st.WeakenedSafeguards {
 		fmt.Fprintf(w, "protection\tREDUCED: the rules do not ensure that %s\n", s)
 	}
+	if len(st.UnwatchedRules) > 0 {
+		fmt.Fprintf(w, "rules without effect\t%s: nothing observes what they are about\n", strings.Join(st.UnwatchedRules, ", "))
+	}
 	fmt.Fprintf(w, "sessions\t%d live\n", st.ActiveSessions)
 	health := "healthy"
 	switch {
@@ -92,6 +124,8 @@ func runStatus(args []string) int {
 		health = fmt.Sprintf("UNHEALTHY: no event has been judged for %s", st.LoopLag.Round(time.Second))
 	case !st.TelemetryHealthy:
 		health = "UNHEALTHY: attribution floor missing"
+	case st.Coverage.Degraded:
+		health = "working with probes missing"
 	}
 	fmt.Fprintf(w, "telemetry\t%s, %d probes attached, %d events, %d dropped\n", health, st.ProbesAttached,
 		st.Collector.EventsReceived, st.DroppedEvents)
@@ -136,7 +170,6 @@ func runStatus(args []string) int {
 	d := st.Dispatch
 	fmt.Fprintf(w, "routing\t%d routed, %d unattributed, %d unidentified, %d late\n", d.EventsRouted, d.Unattributed+st.Collector.Unattributed, d.Unidentified, d.NotAccepting)
 	_ = w.Flush()
-	return 0
 }
 
 func runSessions(args []string) int {
@@ -250,7 +283,7 @@ func runEnvelope(args []string) int {
 	fmt.Printf("task: %s (%s, %s, confidence %.2f)\n", env.Intent.Summary, env.Intent.TaskType, env.Intent.Analyzer, env.Intent.Confidence)
 	fmt.Printf("sealed %v, digest %s\n", env.Sealed, env.Digest)
 	if env.Approval != nil {
-		fmt.Printf("approved by %s at %s via %s\n", env.Approval.ApprovedBy, env.Approval.ApprovedAt.Format(time.RFC3339), env.Approval.Method)
+		fmt.Printf("approved by %s at %s (%s)\n", env.Approval.ApprovedBy, env.Approval.ApprovedAt.Format(time.RFC3339), env.Approval.Method)
 	}
 	fmt.Println("grants:")
 	for _, g := range env.Grants {

@@ -22,6 +22,10 @@ done
 [[ $(dpkg-deb --field "$deb" Maintainer) == 'ALLSEER Maintainers <<placeholder>@gmail.com>' ]] ||
   fail "Maintainer is not the placeholder"
 
+# Without the version it installs on systems where the daemon cannot start.
+[[ $(dpkg-deb --field "$deb" Depends) =~ ^'libc6 (>= '2\.[0-9]+\), ]] ||
+  fail "Depends does not say which libc6 is needed: $(dpkg-deb --field "$deb" Depends)"
+
 contents=$(dpkg-deb --contents "$deb")
 want() {
   local mode=$1 path=$2

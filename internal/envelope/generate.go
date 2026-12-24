@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/stringNameMahin/ALLSEER/internal/adapter"
 	"github.com/stringNameMahin/ALLSEER/internal/intent"
@@ -26,7 +27,11 @@ var (
 	// ErrBroadWorkspace refuses a workspace that would make the envelope
 	// meaningless: everything in the workspace may be read, written and run.
 	ErrBroadWorkspace = errors.New("envelope: the workspace is too broad")
-	ErrTooMany        = errors.New("envelope: generated grants exceed the configured maximum")
+
+	// ErrUnusablePath refuses a workspace or home whose name would not mean
+	// itself in a pattern, or not show as itself on a terminal.
+	ErrUnusablePath = errors.New("envelope: the path cannot be used")
+	ErrTooMany      = errors.New("envelope: generated grants exceed the configured maximum")
 )
 
 // Params are the per-request inputs to generation beyond the analysis.
@@ -117,6 +122,11 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	home := ""
 	if p.Home != "" && filepath.IsAbs(p.Home) && filepath.Clean(p.Home) != "/" {
 		home = filepath.Clean(p.Home)
+	}
+	for what, p := range map[string]string{"workspace": ws, "home directory": home} {
+		if strings.ContainsAny(p, "*?[") || strings.ContainsFunc(p, unicode.IsControl) {
+			return nil, fmt.Errorf("%w: the %s %q has a *, ?, [ or control character in its name", ErrUnusablePath, what, p)
+		}
 	}
 	if why := tooBroad(ws, home); why != "" {
 		return nil, fmt.Errorf("%w: %s is %s; start in the project's own directory or name it with --workspace",

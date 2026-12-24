@@ -15,6 +15,10 @@ import (
 	"github.com/stringNameMahin/ALLSEER/pkg/ece"
 )
 
+// DaemonUID is the user the daemon runs as. Tests that serve a socket
+// themselves set it to their own.
+var DaemonUID uint32
+
 // SocketClient implements Client over the daemon's Unix socket. Each call is
 // one connection.
 type SocketClient struct {
@@ -42,6 +46,16 @@ func (c *SocketClient) dial(ctx context.Context) (net.Conn, error) {
 	conn, err := d.DialContext(ctx, "unix", c.Path)
 	if err != nil {
 		return nil, fmt.Errorf("ipc: cannot reach allseerd at %s: %w", c.Path, err)
+	}
+	// Whoever answers decides whether an agent counts as governed, and the
+	// socket's path can come from the environment.
+	peer, err := peerOf(conn)
+	if err == nil && peer.UID != DaemonUID {
+		err = fmt.Errorf("it is served by uid %d, not by root", peer.UID)
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("ipc: %s is not the governance daemon: %w", c.Path, err)
 	}
 	return conn, nil
 }

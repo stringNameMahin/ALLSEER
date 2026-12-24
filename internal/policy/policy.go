@@ -59,11 +59,6 @@ type Outcome struct {
 
 	// Reasoning explains the selection, carried into the Decision.
 	Reasoning []decision.ReasoningStep
-
-	// Terminal reports whether the session should end after this action. Some
-	// findings are severe enough that continuing is inappropriate even if the
-	// individual operation is blocked.
-	Terminal bool
 }
 
 // Mode is the enforcement posture.
@@ -92,6 +87,30 @@ const (
 	ModeEnforce Mode = "enforce"
 )
 
+// Containment is what an action does to the agent.
+type Containment string
+
+const (
+	ContainNone   Containment = "none"
+	ContainFreeze Containment = "freeze"
+	ContainKill   Containment = "kill"
+)
+
+// ContainmentFor is what the daemon does in a mode after a decision. Blocking
+// ends the session, because the operation has already happened by then. Enforce
+// has nobody to ask, so there a question ends it too.
+func ContainmentFor(mode Mode, action ece.Action) Containment {
+	switch {
+	case mode != ModeInteractive && mode != ModeEnforce:
+		return ContainNone
+	case action == ece.ActionBlock, action == ece.ActionRequestApproval && mode == ModeEnforce:
+		return ContainKill
+	case action == ece.ActionRequestApproval:
+		return ContainFreeze
+	}
+	return ContainNone
+}
+
 // Rule is a single policy statement.
 //
 // Rules are declarative and ordered. Evaluation stops at the first match, so
@@ -112,9 +131,6 @@ type Rule struct {
 	Match Condition `json:"match" yaml:"match"`
 
 	Action ece.Action `json:"action" yaml:"action"`
-
-	// Terminal ends the session when this rule fires.
-	Terminal bool `json:"terminal,omitempty" yaml:"terminal,omitempty"`
 
 	// Modes restricts the rule to specific enforcement modes. Empty means all.
 	Modes []Mode `json:"modes,omitempty" yaml:"modes,omitempty"`

@@ -99,7 +99,10 @@ type Options struct {
 	Policy    pipeline.PolicyEngine
 	// PolicyVersion identifies the loaded rules in the audit log.
 	PolicyVersion string
-	Risk          pipeline.RiskEngine
+
+	// UnwatchedRules are the loaded rules no probe can make apply.
+	UnwatchedRules []string
+	Risk           pipeline.RiskEngine
 	// Audit receives every decision and session record. Required: a daemon
 	// does not govern without an audit trail.
 	Audit AuditTrail
@@ -165,6 +168,7 @@ type Daemon struct {
 
 	policy        policy.Evaluator
 	policyVersion string
+	unwatched     []string
 
 	resolvers []string
 	agents    *adapter.Set
@@ -293,6 +297,7 @@ func New(o Options) (*Daemon, error) {
 
 		policy:        o.Policy,
 		policyVersion: o.PolicyVersion,
+		unwatched:     o.UnwatchedRules,
 
 		prober:          o.Prober,
 		selfTestTimeout: selfTestTimeout,

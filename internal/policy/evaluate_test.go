@@ -173,27 +173,6 @@ func TestDisabledRuleIsSkipped(t *testing.T) {
 	}
 }
 
-func TestTerminalIsCarried(t *testing.T) {
-	r := rule("kernel", 1000, ece.ActionBlock, Condition{
-		Domains: []capability.Domain{capability.DomainKernel},
-	})
-	r.Terminal = true
-
-	e := engine(t, set(ece.ActionWarn, r))
-	out := evaluate(t, e, EvaluateRequest{
-		Event: &event.Event{
-			ID: "e", Capability: capability.KindKernelBPFLoad, Domain: capability.DomainKernel,
-		},
-		Validation: result(decision.VerdictOutsideEnvelope),
-	})
-	if !out.Terminal {
-		t.Error("terminal rule produced a non-terminal outcome")
-	}
-	if !strings.Contains(out.Reasoning[0].Detail, "terminal") {
-		t.Errorf("reasoning %q does not mention that the session ends", out.Reasoning[0].Detail)
-	}
-}
-
 // --- conditions -------------------------------------------------------------
 
 func TestConditionMatching(t *testing.T) {

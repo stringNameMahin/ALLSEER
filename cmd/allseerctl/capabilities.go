@@ -1,33 +1,25 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/ipc"
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 )
 
-// runCapabilities prints the capability catalog this build knows about.
-//
-// Two things an operator needs. It is the vocabulary an envelope may use, so it
-// answers "what can I write in a grant?" without reading the schema, and with a
-// live daemon it answers the sharper question of which Kinds have a probe
-// behind them.
-//
-// Until the daemon exists there are no probes to report, so the observable set
-// is empty and the command says so rather than implying coverage this build
-// does not have.
-//
-// It does report the PROBE column, which is a different question and answerable
-// without a daemon: whether this build carries a probe for the Kind at all. A
-// grant for a Kind with no probe cannot be enforced on any host, which is worse
-// than one whose probe simply is not loaded here, and the two used to read
-// identically.
+// runCapabilities prints the capability catalog: the vocabulary an envelope may
+// use, whether this build has a probe for each kind, and whether the running
+// daemon observes it on this host. A grant for a kind nothing observes limits
+// nothing.
 func runCapabilities(args []string) int {
 	fs := flag.NewFlagSet("capabilities", flag.ContinueOnError)
 	fs.Usage = func() {
@@ -38,6 +30,7 @@ func runCapabilities(args []string) int {
 	}
 
 	var (
+		socket = fs.String("socket", defaultSocket(), "Daemon socket")
 		asJSON = fs.Bool("json", false, "Emit the catalog as JSON")
 		domain = fs.String("domain", "", "Show only one domain (filesystem, process, network, privilege, ipc, kernel)")
 	)
@@ -74,6 +67,9 @@ func runCapabilities(args []string) int {
 	}
 
 	probed := probedKinds()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := (&ipc.SocketClient{Path: *socket}).Status(ctx)
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "KIND\tDOMAIN\tSEVERITY\tPROBE\tOBSERVABLE\tSUMMARY")
@@ -82,9 +78,9 @@ func runCapabilities(args []string) int {
 		if !ok {
 			continue
 		}
-		observable := "no"
-		if cat.Observable(k) {
-			observable = "yes"
+		observable := "unknown"
+		if err == nil {
+			observable = observed(st.Coverage, k)
 		}
 		probe := "none"
 		if probed[k] {
@@ -95,25 +91,24 @@ func runCapabilities(args []string) int {
 	}
 	_ = w.Flush()
 
-	if len(cat.ObservableKinds()) == 0 {
-		withProbe := 0
-		for _, k := range kinds {
-			if probed[k] {
-				withProbe++
-			}
-		}
-		fmt.Fprintf(os.Stderr,
-			"\n%d capabilities known, %d with a probe in this build, 0 observable:\n"+
-				"no probes are loaded in this process. An envelope granting an\n"+
-				"unobservable capability cannot be enforced.\n",
-			len(kinds), withProbe)
-		if withProbe < len(kinds) {
-			fmt.Fprintf(os.Stderr,
-				"The %d showing PROBE=none have no probe on any host, which no\n"+
-					"daemon can fix.\n", len(kinds)-withProbe)
-		}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\nwhat this host observes is unknown without the daemon: %v\n", err)
 	}
 	return 0
+}
+
+// observed says whether a host observes a kind, and whether all the ways to do
+// it are watched.
+func observed(cov telemetry.Coverage, k capability.Kind) string {
+	if !slices.Contains(cov.Observable, k) {
+		return "no"
+	}
+	for _, g := range cov.EntryPoints {
+		if g.Kind == k && len(g.Missing) > 0 {
+			return "partly"
+		}
+	}
+	return "yes"
 }
 
 func joinDomains(ds []capability.Domain) string {

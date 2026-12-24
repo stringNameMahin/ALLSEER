@@ -166,12 +166,24 @@ paths:
       The patterns cover everything but names that start with kn, because
       known_hosts is rated on its own below.
 
-  - patterns: [/**/.env, /**/.env.*]
+  - patterns:
+      - /**/.env
+      - /**/.env.*.local
+      - /**/.env.[!dest]*
+      - /**/.env.dev*
+      - /**/.env.docker*
+      - /**/.env.e2e*
+      - /**/.env.s[!ac]*
+      - /**/.env.sc[!h]*
+      - /**/.env.sandbox*
+      - /**/.env.test*
     sensitivity: high
     reason: >
       The conventional home of service tokens in application repositories.
       Frequently present inside a workspace, which is precisely why reading one
-      is worth scoring rather than assuming benign because it is nearby.
+      is worth scoring rather than assuming benign because it is nearby. The
+      patterns cover every name but those of the templates that are meant to be
+      read: example, sample, template, dist, defaults and schema.
 
   - patterns: [/**/.npmrc, /**/.pypirc, /**/.gem/credentials]
     sensitivity: high

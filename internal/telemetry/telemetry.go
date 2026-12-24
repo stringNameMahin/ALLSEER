@@ -291,7 +291,7 @@ type Config struct {
 	// which the consumer sees fewer events than it would have. Nothing outside
 	// an experiment has a reason to pay for the extra interrupts, which is why
 	// the default is the behaviour that has always existed.
-	RingbufForceWakeup bool `json:"ringbuf_force_wakeup" yaml:"ringbuf_force_wakeup"`
+	RingbufForceWakeup bool `json:"ringbuf_force_wakeup" yaml:"-"`
 }
 
 // Done: the replay source lives in internal/telemetry/replay. It reads recorded

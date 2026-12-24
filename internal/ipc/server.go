@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -52,6 +54,9 @@ type SocketServer struct {
 	Path    string
 	Mode    os.FileMode
 	Handler Handler
+
+	// Logger takes what goes wrong inside a request. Nil means the default.
+	Logger *slog.Logger
 
 	// MaxConns bounds the open connections of callers other than root, and
 	// MaxConnsPerUID those of one user. Zero means the defaults. Root is not
@@ -238,6 +243,19 @@ func (s *SocketServer) serveConn(ctx context.Context, cancel context.CancelFunc,
 		s.mu.Lock()
 		delete(s.conns, c)
 		s.mu.Unlock()
+	}()
+	// One request that hits a bug fails alone. Without this it would end the
+	// daemon, and with it every agent on the machine.
+	defer func() {
+		if p := recover(); p != nil {
+			log := s.Logger
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Error("a control request crashed", "panic", p, "stack", string(debug.Stack()))
+			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+			_ = writeJSON(c, response{Error: Errorf(ErrCodeInternal, "the daemon failed on this request; its log has the details")})
+		}
 	}()
 
 	peer, err := peerOf(c)

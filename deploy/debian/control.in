@@ -2,7 +2,7 @@ Package: allseer
 Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: @MAINTAINER@
-Depends: libc6, libelf1t64 | libelf1, zlib1g, libzstd1
+Depends: libc6 (>= @LIBC@),libelf1t64 | libelf1, zlib1g, libzstd1
 Section: admin
 Priority: optional
 Homepage: https://github.com/stringNameMahin/ALLSEER

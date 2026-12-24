@@ -108,7 +108,11 @@ func run(args []string) int {
 		if fatal {
 			return 1
 		}
-		fmt.Println("configuration OK")
+		if _, err := loadGoverning(context.Background(), log, cfg); err != nil {
+			log.Error("refusing to govern", "err", err)
+			return 1
+		}
+		fmt.Println("configuration, rules, sensitivity list and agent profiles OK")
 		return 0
 	}
 	configured, closeLog, err := logging.New(logging.Options{
@@ -164,29 +168,9 @@ func run(args []string) int {
 	// come back still stops the agents its predecessor left running.
 	leftovers := sweep(ctx, log, mgr)
 
-	rs, err := policy.NewLoader().Load(ctx, cfg.Policy.RuleSetPath)
+	gov, err := loadGoverning(ctx, log, cfg)
 	if err != nil {
-		log.Error("loading rule set", "err", err)
-		return 1
-	}
-	pe, err := policy.NewEngine(rs)
-	if err != nil {
-		log.Error("building policy engine", "err", err)
-		return 1
-	}
-	oracle, err := risk.LoadResourceOracle(cfg.Risk.SensitivityPath)
-	if err != nil {
-		log.Error("loading sensitivity list", "err", err)
-		return 1
-	}
-	agents, err := loadProfiles(log, cfg.Envelope.ProfileDir)
-	if err != nil {
-		log.Error("loading agent profiles", "err", err)
-		return 1
-	}
-	re, err := risk.NewEngineWithOracle(oracle)
-	if err != nil {
-		log.Error("building risk engine", "err", err)
+		log.Error("refusing to govern", "err", err)
 		return 1
 	}
 	// After the lock: a daemon refused for the base must not create or touch
@@ -210,24 +194,29 @@ func run(args []string) int {
 	}
 	defer tel.Close()
 	reportCoverage(log, tel.Coverage())
+	unwatched := policy.Unwatched(gov.rules, tel.Coverage().Observable)
+	if len(unwatched) > 0 {
+		log.Warn("some rules never apply: no probe reports the operations they are about", "rules", unwatched)
+	}
 
 	d, err := daemon.New(daemon.Options{
 		Config:    cfg,
 		Telemetry: tel,
 		Groups:    daemon.CgroupGroups{M: mgr},
 		Host:      daemon.ProcHost{},
-		Policy:    pe,
+		Policy:    gov.policy,
 
-		PolicyVersion: rs.Identity(),
-		Risk:          re,
-		Audit:         sink,
-		Resolvers:     daemon.Resolvers("/etc/resolv.conf"),
-		Agents:        agents,
-		Logger:        log,
-		Version:       buildinfo.String(),
-		Prober:        selfTestProber,
-		Leftovers:     leftovers,
-		Alive:         func() { notify(log, sdnotify.Alive) },
+		PolicyVersion:  gov.rules.Identity(),
+		UnwatchedRules: unwatched,
+		Risk:           gov.risk,
+		Audit:          sink,
+		Resolvers:      daemon.Resolvers("/etc/resolv.conf"),
+		Agents:         gov.agents,
+		Logger:         log,
+		Version:        buildinfo.String(),
+		Prober:         selfTestProber,
+		Leftovers:      leftovers,
+		Alive:          func() { notify(log, sdnotify.Alive) },
 	})
 	if err != nil {
 		log.Error("building daemon", "err", err)
@@ -240,7 +229,7 @@ func run(args []string) int {
 		return 1
 	}
 
-	srv := &ipc.SocketServer{Path: cfg.Daemon.SocketPath, Mode: os.FileMode(cfg.Daemon.SocketMode), Handler: d}
+	srv := &ipc.SocketServer{Path: cfg.Daemon.SocketPath, Mode: os.FileMode(cfg.Daemon.SocketMode), Handler: d, Logger: log}
 	if err := srv.Listen(); err != nil {
 		log.Error("control socket", "err", err)
 		return 1
@@ -250,10 +239,10 @@ func run(args []string) int {
 			log.Error("control socket stopped", "err", err)
 		}
 	}()
-	for _, s := range policy.Weakened(ctx, pe, cfg.Policy.DefaultMode) {
+	for _, s := range policy.Weakened(ctx, gov.policy, cfg.Policy.DefaultMode) {
 		log.Error("reduced protection: the loaded rules do not provide a safeguard", "rules", cfg.Policy.RuleSetPath, "missing", s)
 	}
-	log.Info("allseerd ready", "rules", rs.Identity(), "socket", cfg.Daemon.SocketPath, "mode", cfg.Policy.DefaultMode,
+	log.Info("allseerd ready", "rules", gov.rules.Identity(), "socket", cfg.Daemon.SocketPath, "mode", cfg.Policy.DefaultMode,
 		"audit", cfg.Audit.Path, "enforcer", daemon.MechanismCgroup, "cgroups", mgr.Base())
 
 	notify(log, sdnotify.Ready)
@@ -335,6 +324,41 @@ func untrustedFiles(cfg *config.Config, cfgPath string, allow bool) []config.Iss
 		}
 	}
 	return out
+}
+
+// governing is what the daemon judges agents by.
+type governing struct {
+	rules  *policy.RuleSet
+	policy *policy.RuleEngine
+	risk   *risk.BaselineEngine
+	agents *adapter.Set
+}
+
+// loadGoverning reads the files the configuration names. --check runs it too,
+// so a file that passes there also starts.
+func loadGoverning(ctx context.Context, log *slog.Logger, cfg *config.Config) (*governing, error) {
+	var g governing
+	var err error
+	if g.rules, err = policy.NewLoader().Load(ctx, cfg.Policy.RuleSetPath); err != nil {
+		return nil, err
+	}
+	for _, i := range policy.LintRuleSet(g.rules) {
+		log.Warn("rules", "rule", i.RuleID, "problem", i.Message)
+	}
+	if g.policy, err = policy.NewEngine(g.rules); err != nil {
+		return nil, err
+	}
+	oracle, err := risk.LoadResourceOracle(cfg.Risk.SensitivityPath)
+	if err != nil {
+		return nil, fmt.Errorf("sensitivity list: %w", err)
+	}
+	if g.risk, err = risk.NewEngineWithOracle(oracle); err != nil {
+		return nil, err
+	}
+	if g.agents, err = loadProfiles(log, cfg.Envelope.ProfileDir); err != nil {
+		return nil, fmt.Errorf("agent profiles: %w", err)
+	}
+	return &g, nil
 }
 
 // loadProfiles reads the agent profiles. A directory that is not there means no

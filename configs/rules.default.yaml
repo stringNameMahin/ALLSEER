@@ -35,7 +35,6 @@ rules:
     match:
       domains: [kernel]
     action: block
-    terminal: true
 
   - id: privilege-refused
     description: >
@@ -60,7 +59,6 @@ rules:
       capabilities: [priv.escalate, priv.setuid, priv.capset]
       verdicts: [outside_envelope, explicitly_denied, grant_exceeded]
     action: block
-    terminal: true
 
   - id: private-filesystem-view
     description: >

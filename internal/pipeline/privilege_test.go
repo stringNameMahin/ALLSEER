@@ -153,9 +153,8 @@ func TestPrivilegeScoringCannotLoosenTheBlockRule(t *testing.T) {
 				if pc.Outcome.RuleID != "privilege-escalation" {
 					t.Fatalf("matched %q, want privilege-escalation", pc.Outcome.RuleID)
 				}
-				if pc.Outcome.Action != ece.ActionBlock || !pc.Outcome.Terminal {
-					t.Errorf("action = %q terminal = %v, want block / true",
-						pc.Outcome.Action, pc.Outcome.Terminal)
+				if pc.Outcome.Action != ece.ActionBlock {
+					t.Errorf("action = %q, want block", pc.Outcome.Action)
 				}
 			}
 			// The score still moves. The record is more informative even where
