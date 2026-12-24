@@ -59,7 +59,20 @@ func TestMain(m *testing.M) {
 	e = setup()
 	code := m.Run()
 	clearCgroups()
+	clearFiles(code == 0)
 	os.Exit(code)
+}
+
+// clearFiles removes what this run wrote, some 40 MB, unless a test failed and
+// somebody will want to read it.
+func clearFiles(passed bool) {
+	switch {
+	case e.dir == "":
+	case passed:
+		_ = os.RemoveAll(e.dir)
+	default:
+		fmt.Fprintln(os.Stderr, "kept for a look:", e.dir)
+	}
 }
 
 // clearCgroups kills whatever this run left under its cgroup base and

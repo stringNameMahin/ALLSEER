@@ -105,18 +105,10 @@ func runPriv(t *testing.T, e *event.Event, scored bool) *ProcessingContext {
 
 // --- 1. the claim that justified building this ---------------------------------------
 
-// The reason the milestone was not deferred. configs/rules.default.yaml's
-// privilege-escalation rule matches `capabilities: [priv.escalate, priv.setuid,
-// priv.capset]` and does not name priv.namespace — the capability the catalog
-// describes as "how a process escapes the attribution the collector depends
-// on". An ungranted namespace change therefore falls past that rule, past ten
-// others, and lands on medium-risk-departure, which warns.
-//
-// With the factor the same event reaches high-risk-departure, which asks a
-// human. The rule was not written for this feature; it ships with a stated
-// confidence floor so "a shaky score" cannot trigger an interruption, and the
-// score here clears it on a conclusive verdict and a real session history.
-func TestPrivilegeScoringMovesAShippedRuleForNamespaceChanges(t *testing.T) {
+// A namespace change is how a process gets a view of the files that its records
+// are not named by, so a person is asked whatever the score says. The factor
+// still adds the catalog's grade for the kind, which the question shows.
+func TestNamespaceChangesAreAskedAboutWhateverTheScore(t *testing.T) {
 	e := privEvent("p-ns", capability.KindPrivNamespace,
 		&event.PrivPayload{Operation: "unshare", NamespaceType: "user"})
 
@@ -126,13 +118,11 @@ func TestPrivilegeScoringMovesAShippedRuleForNamespaceChanges(t *testing.T) {
 		t.Fatalf("verdict = %q, want outside_envelope; the envelope grants no privilege",
 			before.Validation.Verdict)
 	}
-	if before.Outcome.RuleID != "medium-risk-departure" || before.Outcome.Action != ece.ActionWarn {
-		t.Fatalf("without the factor the event matched %q / %q; want medium-risk-departure / warn",
-			before.Outcome.RuleID, before.Outcome.Action)
-	}
-	if after.Outcome.RuleID != "high-risk-departure" || after.Outcome.Action != ece.ActionRequestApproval {
-		t.Errorf("with the factor the event matched %q / %q; want high-risk-departure / request_approval",
-			after.Outcome.RuleID, after.Outcome.Action)
+	for _, got := range []*ProcessingContext{before, after} {
+		if got.Outcome.RuleID != "private-filesystem-view" || got.Outcome.Action != ece.ActionRequestApproval {
+			t.Errorf("at score %.0f the event matched %q / %q; want private-filesystem-view / request_approval",
+				got.Risk.Score, got.Outcome.RuleID, got.Outcome.Action)
+		}
 	}
 
 	// The score moved by exactly the catalog's grade for the kind, and by

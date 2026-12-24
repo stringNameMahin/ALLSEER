@@ -2254,6 +2254,77 @@ int BPF_PROG(ptrace_access, struct task_struct *child, unsigned int mode)
 	return 0;
 }
 
+/* CLONE_NEWNS, from include/uapi/linux/sched.h. */
+#define ALLSEER_CLONE_NEWNS  0x00020000
+
+static __always_inline __u32 capture_priv_state(struct task_struct *task, struct allseer_priv_state *st);
+
+/* mount_ns: fentry on copy_mnt_ns, which gives a process mounts of its own.
+ *
+ * In them a directory can be mounted a second time under any name, and the path
+ * probes report a file by the name its process sees: a key read through such a
+ * name looks like any other file. So the moment to ask is when the namespace is
+ * made, before anything is mounted in it.
+ *
+ * unshare(2) is reported by its own pair, so a thread inside that call is left
+ * to it. What remains is clone(2) and clone3(2), whose other namespaces are not
+ * reported: those do not change what a file is called, and browsers make them
+ * for every tab. */
+SEC("fentry/copy_mnt_ns")
+int BPF_PROG(mount_ns, __u64 flags)
+{
+	allseer_cgroup_id_t cgroup_id;
+	struct allseer_priv_scratch *s;
+	allseer_syscall_key_t key;
+	struct allseer_event *e;
+	struct task_struct *task;
+	__u64 uid_gid;
+
+	if (!(flags & ALLSEER_CLONE_NEWNS))
+		return 0;
+	cgroup_id = bpf_get_current_cgroup_id();
+	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
+		return 0;
+
+	task = (struct task_struct *)bpf_get_current_task();
+	key = bpf_get_current_pid_tgid();
+	s = bpf_map_lookup_elem(&priv_scratch, &key);
+	if (s && s->operation == ALLSEER_PRIV_OP_UNSHARE &&
+	    s->task_start_time == BPF_CORE_READ(task, start_boottime))
+		return 0;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		count_ringbuf_drop(cgroup_id);
+		return 0;
+	}
+	e->timestamp = bpf_ktime_get_ns();
+	e->type = ALLSEER_EVT_PRIV_CHANGE;
+	e->ret = 0;
+	e->version = ALLSEER_ABI_VERSION;
+	e->flags = ALLSEER_EVT_F_OUTCOME_UNKNOWN;
+
+	uid_gid = bpf_get_current_uid_gid();
+	e->proc.cgroup_id = cgroup_id;
+	e->proc.start_time = BPF_CORE_READ(task, group_leader, start_boottime);
+	e->proc.pid = (__u32)(key >> 32);
+	e->proc.tid = (__u32)key;
+	e->proc.ppid = BPF_CORE_READ(task, real_parent, tgid);
+	e->proc.uid = (__u32)uid_gid;
+	e->proc.gid = (__u32)(uid_gid >> 32);
+	e->proc._pad = 0;
+	bpf_get_current_comm(&e->proc.comm, sizeof(e->proc.comm));
+
+	ALLSEER_CLEAR_PAYLOAD(e);
+	e->payload.priv.operation = ALLSEER_PRIV_OP_CLONE;
+	e->payload.priv.ns_flags = (__u32)flags;
+	e->payload.priv.fields_present = capture_priv_state(task, &e->payload.priv.before) |
+					 ALLSEER_PRIV_FIELD_NS_FLAGS;
+
+	bpf_ringbuf_submit(e, allseer_submit_flags());
+	return 0;
+}
+
 /* --- The privilege pairs -------------------------------------------------------
  *
  * Eleven syscalls, twenty-two programs, one pair of bodies. Every credential

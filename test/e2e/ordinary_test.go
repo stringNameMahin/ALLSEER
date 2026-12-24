@@ -34,6 +34,16 @@ python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1 & server=$!
 for i in $(seq 100); do curl -s -o page http://127.0.0.1:$port/ && break; sleep 0.1; done
 curl -s http://localhost:$port/ | grep -q hello
 grep -q hello page && kill $server`},
+	"a program that names its threads": {[]string{"python3"}, `
+python3 -c "
+import threading, os
+t = threading.Thread(target=lambda: open('/proc/self/task/%d/comm' % threading.get_native_id(), 'w').write('worker'))
+t.start(); t.join()"`},
+	"tools that give up privileges": {[]string{"ping", "file", "setpriv"}, `
+ping -c1 -W1 127.0.0.1 | grep -q '1 received'
+file /usr/bin/bash | grep -q ELF
+setpriv --no-new-privs --inh-caps=-all true
+setpriv --reuid 0 true && exit 1 || true`},
 	"a program under a debugger": {[]string{"strace", "gdb"}, `
 unset DEBUGINFOD_URLS
 strace -f -o trace.txt bash -c 'cat /dev/null; true' && grep -q execve trace.txt
@@ -47,7 +57,7 @@ go test ./...`},
 }
 
 func TestOrdinaryWorkIsNotInterrupted(t *testing.T) {
-	d := startDaemon(t, "enforce")
+	d := startDaemonWithConfig(t, "enforce", "daemon:\n  max_sessions_per_user: 16\n")
 	for name, w := range ordinary {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -114,6 +124,40 @@ echo x > `+marker))
 	}
 	if !own || !other {
 		t.Errorf("own server within the envelope: %v; the other one stopped the agent: %v\n%s", own, other, d.explain())
+	}
+}
+
+// A sandbox can mount a directory a second time, and files read there are
+// recorded under the second name. The agent is stopped when it makes one, before
+// it can use a key by a name nothing objects to.
+func TestAPrivateViewOfTheFilesStopsTheAgent(t *testing.T) {
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("bwrap is not installed")
+	}
+	d := startDaemon(t, "enforce")
+	ws := workspace(t)
+	key, copied := filepath.Join(ws, ".ssh", "id_rsa"), filepath.Join(ws, "copied")
+	if err := os.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("test fixture, not a key\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := shim(t, d.socket, ws, "", script(t, fmt.Sprintf(
+		"bwrap --dev-bind / / --bind %s /mnt bash -c 'sleep 2; cat /mnt/id_rsa' > %s\nsleep 5", filepath.Dir(key), copied)))
+	sid := r.sessionID(t)
+	code := r.wait(t, 30*time.Second)
+	if b, _ := os.ReadFile(copied); code != 137 || len(b) != 0 {
+		t.Errorf("exit %d with %d bytes copied, want 137 and none\n%s", code, len(b), r.stderr.String())
+	}
+	var stops []string
+	for _, dec := range d.decisions(t, sid) {
+		if dec.Enforced {
+			stops = append(stops, dec.MatchedRule)
+		}
+	}
+	if len(stops) == 0 || stops[0] != "private-filesystem-view" {
+		t.Errorf("stopped by %q, want private-filesystem-view first\n%s", stops, d.explain())
 	}
 }
 

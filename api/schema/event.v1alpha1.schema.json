@@ -282,7 +282,11 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "namespace_type": { "type": "string" }
+        "namespace_type": { "type": "string" },
+        "effect": {
+          "description": "Whether the call gave the process anything. Absent when that could not be told, and for namespaces.",
+          "enum": ["gained", "no_gain", "refused"]
+        }
       }
     },
 

@@ -116,6 +116,10 @@ const (
 	// emitting ALLSEER_EVT_PTRACE: a process reaching for the memory or open
 	// files of one it did not start, or of one outside its session.
 	ProgPtraceAccess = "ptrace_access"
+
+	// ProgMountNS is the fentry/copy_mnt_ns program, which reports a clone(2)
+	// that gives the new process mounts of its own.
+	ProgMountNS = "mount_ns"
 )
 
 // The privilege programs, one enter/exit pair per credential syscall, all
@@ -244,6 +248,9 @@ const (
 	// FamilyPtraceAccess is the one-program family over
 	// security_ptrace_access_check.
 	FamilyPtraceAccess = "ptrace_access"
+
+	// FamilyMountNS is the one-program family over copy_mnt_ns.
+	FamilyMountNS = "mount_ns"
 )
 
 // PrivFamilyFor names the family carrying one credential syscall.
@@ -459,6 +466,16 @@ func AllProbes() []ProbeDescriptor {
 			// An attempt on another user's process is refused before the hook.
 			SuccessOnly: true,
 			Syscalls:    []string{"ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd"},
+		},
+		{
+			Name:        ProgMountNS,
+			Family:      FamilyMountNS,
+			Type:        probeTypeFentry,
+			AttachPoint: "copy_mnt_ns",
+			Emits:       abi.EvtPrivChange,
+			Optional:    true,
+			// clone and clone3 are not listed, so the coverage report goes on
+			// saying they are not watched: their other namespaces are not.
 		},
 	}
 

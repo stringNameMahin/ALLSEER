@@ -89,6 +89,13 @@ var did = map[capability.Kind]string{
 	capability.KindProcessPtrace: "reached into the running program",
 }
 
+// didAlone is for operations that act on nothing with a name.
+var didAlone = map[capability.Kind]string{
+	capability.KindPrivSetuid:    "changed which user it is",
+	capability.KindPrivCapSet:    "changed its privileges",
+	capability.KindPrivNamespace: "started a sandbox or container, in which files can have other names than outside",
+}
+
 var because = map[decision.Verdict]string{
 	decision.VerdictOutsideEnvelope:     "The approved envelope does not cover it",
 	decision.VerdictGrantExceeded:       "The approved envelope does not cover it",
@@ -127,6 +134,9 @@ func summarize(d decision.Decision) string {
 			target = "something that could not be named"
 		}
 		what = verb + " " + target
+		if alone := didAlone[kind]; alone != "" {
+			what = alone
+		}
 	}
 	return fmt.Sprintf("%s %s. %s (rule %s, risk %.0f, %s).",
 		d.Process, what, because[d.Verdict], d.MatchedRule, d.Risk.Score, d.Risk.Level)
@@ -141,6 +151,8 @@ func aftermath(d decision.Decision) string {
 		return "It had already happened: check that file before anything uses it."
 	case capability.KindFileRead:
 		return "It had already happened: if the file holds a credential, consider replacing it."
+	case capability.KindPrivNamespace:
+		return "It had already happened: files used inside it may be recorded under names that hide what they are."
 	case capability.KindProcessPtrace:
 		return "It had already happened: that program may no longer be running only its own code, so close and restart it."
 	case capability.KindNetConnect, capability.KindIPCUnixSock:

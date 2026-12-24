@@ -137,6 +137,9 @@ enum allseer_priv_op {
     ALLSEER_PRIV_OP_UNSHARE   = 9,
     ALLSEER_PRIV_OP_SETNS     = 10,
     ALLSEER_PRIV_OP_SECCOMP   = 11,
+    /* clone or clone3 giving the new process a mount namespace of its own. Only
+     * `before` is filled: the change is to a process that does not exist yet. */
+    ALLSEER_PRIV_OP_CLONE     = 12,
 };
 
 /* Which groups of struct allseer_priv_payload hold values a probe observed,

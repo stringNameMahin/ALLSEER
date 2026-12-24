@@ -773,6 +773,8 @@ func everyOutcome(t *testing.T) []outcome {
 		{"expired", expired, expiredEvent, nil},
 		{"unresolvable", base(), &event.Event{Capability: capability.KindFileWrite}, nil},
 		{"other program", private(), byProgram("/usr/bin/cat", "/home/u/.tool/token"), nil},
+		{"privilege refused", base(), &event.Event{Capability: capability.KindPrivSetuid, Domain: capability.DomainPrivilege,
+			Privil: &event.PrivPayload{Operation: "setuid", Effect: event.PrivRefused}}, nil},
 	}
 
 	out := make([]outcome, 0, len(cases))

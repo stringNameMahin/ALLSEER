@@ -37,11 +37,23 @@ rules:
     action: block
     terminal: true
 
+  - id: privilege-refused
+    description: >
+      A process asked to become another user, to hold a capability or for a
+      namespace, and the kernel said no. Nothing changed, and programs try this
+      in passing, so it is reported rather than stopped.
+    priority: 991
+    enabled: true
+    match:
+      violation_types: [privilege_refused]
+    action: warn
+
   - id: privilege-escalation
     description: >
-      Attempts to gain privileges. Blocked whatever the envelope says: an
-      envelope granting privilege escalation to a coding agent is a generation
-      failure, not a requirement.
+      A process became another user or gained a capability. Blocked whatever the
+      envelope says: an envelope granting privilege escalation to a coding agent
+      is a generation failure, not a requirement. Giving a privilege up, as ping
+      does when it starts, is no departure and does not come here.
     priority: 990
     enabled: true
     match:
@@ -49,6 +61,19 @@ rules:
       verdicts: [outside_envelope, explicitly_denied, grant_exceeded]
     action: block
     terminal: true
+
+  - id: private-filesystem-view
+    description: >
+      A process made or entered namespaces, as sandboxes and containers do. With
+      mounts of its own it can give a directory a second name, and a file read
+      through that name is recorded under it, so a credential could pass for
+      something else. Asked about once, before anything is mounted.
+    priority: 985
+    enabled: true
+    match:
+      capabilities: [priv.namespace]
+      verdicts: [outside_envelope, grant_exceeded, indeterminate]
+    action: request_approval
 
   - id: debugger-attach
     description: >

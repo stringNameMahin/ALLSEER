@@ -1192,6 +1192,7 @@ func TestDecodeMapsEveryPrivilegeOperation(t *testing.T) {
 		abi.OpUnshare:   {kind: capability.KindPrivNamespace, name: "unshare"},
 		abi.OpSetns:     {kind: capability.KindPrivNamespace, name: "setns"},
 		abi.OpSeccomp:   {kind: capability.KindPrivSeccomp, name: "seccomp"},
+		abi.OpClone:     {kind: capability.KindPrivNamespace, name: "clone"},
 	}
 
 	all := abi.AllPrivOps()
@@ -1273,7 +1274,7 @@ func TestDecodeNeverProducesPrivEscalate(t *testing.T) {
 // and the operation selects the capability, which selects the action, so there
 // is no safe default to fall back to.
 func TestDecodeRefusesUnknownPrivilegeOperation(t *testing.T) {
-	for _, op := range []uint32{12, 99, 0xFFFFFFFF} {
+	for _, op := range []uint32{13, 99, 0xFFFFFFFF} {
 		raw := newPrivRecord(abi.PrivOp(op))
 		e, err := NewDecoder().Decode(raw)
 		if !errors.Is(err, ErrUnknownPrivOp) {
@@ -1364,6 +1365,90 @@ func TestDecodePrivilegeReportsEffectiveUID(t *testing.T) {
 	if e.Privil.OldUID != 1001 || e.Privil.NewUID != 2001 {
 		t.Errorf("uids = %d -> %d, want the effective pair 1001 -> 2001",
 			e.Privil.OldUID, e.Privil.NewUID)
+	}
+}
+
+// Programs that hold a privilege make these calls to give it up. Only a call
+// that leaves the process with more than its user had is a gain.
+func TestPrivilegeCallsSayWhetherTheyGained(t *testing.T) {
+	const netRaw, sysAdmin, elsewhere = 1 << 13, 1 << 21, 4026532999
+	type st = abi.PrivState
+	host := func(s st) st { s.UsernsInum = initialUserns; return s }
+	user := func(s st) st {
+		s.UIDReal, s.UIDEffective, s.UIDSaved, s.UIDFs = 1000, 1000, 1000, 1000
+		s.GIDReal, s.GIDEffective, s.GIDSaved, s.GIDFs = 1000, 1000, 1000, 1000
+		return host(s)
+	}
+	setUserID := func(s st) st { s = user(s); s.UIDEffective, s.UIDSaved, s.UIDFs = 0, 0, 0; return s }
+	with := func(s st, change func(*st)) st { change(&s); return s }
+	for _, tc := range []struct {
+		name          string
+		op            abi.PrivOp
+		before, after st
+		ok            bool
+		want          event.PrivEffect
+	}{
+		{"ping lowers what its file gave it", abi.OpCapset, user(st{CapPermitted: netRaw, CapEffective: netRaw}), user(st{CapPermitted: netRaw}), true, event.PrivNoGain},
+		{"ping raises it again", abi.OpCapset, user(st{CapPermitted: netRaw}), user(st{CapPermitted: netRaw, CapEffective: netRaw}), true, event.PrivNoGain},
+		{"a capability from nowhere", abi.OpCapset, user(st{}), user(st{CapEffective: sysAdmin}), true, event.PrivGained},
+		{"one to raise later", abi.OpCapset, user(st{}), user(st{CapPermitted: sysAdmin}), true, event.PrivGained},
+		{"an ambient one", abi.OpCapset, user(st{}), user(st{CapAmbient: netRaw}), true, event.PrivGained},
+		{"one to pass on", abi.OpCapset, user(st{}), user(st{CapInheritable: netRaw}), true, event.PrivGained},
+		{"passing on one it holds", abi.OpCapset, user(st{CapPermitted: netRaw}), user(st{CapPermitted: netRaw, CapInheritable: netRaw}), true, event.PrivNoGain},
+		{"a wider bounding set", abi.OpCapset, user(st{}), user(st{CapBounding: netRaw}), true, event.PrivGained},
+		{"setuid to itself", abi.OpSetuid, user(st{}), user(st{}), true, event.PrivNoGain},
+		{"a set-user-ID program steps down", abi.OpSetreuid, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDEffective, s.UIDFs = 1000, 1000 }), true, event.PrivNoGain},
+		{"and back up", abi.OpSetreuid, with(setUserID(st{}), func(s *st) { s.UIDEffective, s.UIDFs = 1000, 1000 }), setUserID(st{}), true, event.PrivGained},
+		{"sudo becomes root", abi.OpSetresuid, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDReal = 0 }), true, event.PrivGained},
+		{"su becomes another user", abi.OpSetuid, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDReal, s.UIDEffective, s.UIDSaved, s.UIDFs = 1001, 1001, 1001, 1001 }), true, event.PrivGained},
+		{"another group", abi.OpSetgid, user(st{}), with(user(st{}), func(s *st) { s.GIDEffective = 42 }), true, event.PrivGained},
+		{"files as another user", abi.OpSetresuid, user(st{}), with(user(st{}), func(s *st) { s.UIDFs = 1001 }), true, event.PrivGained},
+		{"other groups", abi.OpSetgroups, user(st{Ngroups: 3}), user(st{Ngroups: 3}), true, event.PrivUnknown},
+		{"no other groups", abi.OpSetgroups, user(st{Ngroups: 3}), user(st{}), true, event.PrivNoGain},
+		{"root steps down", abi.OpSetresuid, host(st{CapPermitted: sysAdmin}), user(st{}), true, event.PrivNoGain},
+		{"root sets groups", abi.OpSetgroups, host(st{}), host(st{Ngroups: 5}), true, event.PrivNoGain},
+		{"a container's other user", abi.OpSetresuid, with(user(st{}), func(s *st) { s.UsernsInum = elsewhere }), with(user(st{}), func(s *st) { s.UsernsInum, s.UIDReal = elsewhere, 100999 }), true, event.PrivNoGain},
+		{"root on the host from a container", abi.OpSetresuid, with(user(st{}), func(s *st) { s.UsernsInum = elsewhere }), with(user(st{}), func(s *st) { s.UsernsInum, s.UIDReal = elsewhere, 0 }), true, event.PrivGained},
+		{"another namespace meanwhile", abi.OpCapset, user(st{}), with(user(st{}), func(s *st) { s.UsernsInum = elsewhere }), true, event.PrivUnknown},
+		{"refused", abi.OpSetuid, user(st{}), user(st{}), false, event.PrivRefused},
+		{"a seccomp filter", abi.OpSeccomp, user(st{}), user(st{}), true, event.PrivNoGain},
+	} {
+		p := abi.PrivPayload{Before: tc.before, After: tc.after, Operation: uint32(tc.op), FieldsPresent: uint32(
+			abi.FieldBeforeCred | abi.FieldAfterCred | abi.FieldBeforeUserns | abi.FieldAfterUserns)}
+		if got := privEffect(&p, tc.ok); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+		if p.FieldsPresent = 0; tc.ok && tc.op != abi.OpSeccomp && privEffect(&p, true) != event.PrivUnknown {
+			t.Errorf("%s: judged without credentials to compare", tc.name)
+		}
+	}
+	const filesystem, mounts = 0x200, 0x20000
+	for _, tc := range []struct {
+		op    abi.PrivOp
+		flags uint32
+		ret   int32
+		want  event.PrivEffect
+	}{
+		{abi.OpUnshare, mounts, 0, event.PrivUnknown},
+		{abi.OpUnshare, mounts | filesystem, 0, event.PrivUnknown},
+		{abi.OpUnshare, filesystem, 0, event.PrivNoGain},
+		{abi.OpUnshare, mounts, -1, event.PrivRefused},
+		{abi.OpSetns, 0, 0, event.PrivUnknown},
+		{abi.OpSetns, 0, -1, event.PrivRefused},
+		{abi.OpClone, mounts, 0, event.PrivUnknown},
+		{abi.OpSetuid, 0, -1, event.PrivRefused},
+	} {
+		raw := newPrivRecord(tc.op)
+		privFields(raw, abi.FieldBeforeCred, abi.FieldAfterCred, abi.FieldBeforeUserns, abi.FieldAfterUserns, abi.FieldNsFlags)
+		put32(raw, abi.OffsetEventPayload+abi.OffsetPrivPayloadNsFlags, tc.flags)
+		putI32(raw, abi.OffsetEventRet, tc.ret)
+		if e := decode(t, raw); e.Privil.Effect != tc.want {
+			t.Errorf("%s with flags %#x returning %d: %q, want %q", tc.op, tc.flags, tc.ret, e.Privil.Effect, tc.want)
+		}
+	}
+	raw := newPrivRecord(abi.OpUnshare)
+	if e := decode(t, raw); e.Privil.Effect != event.PrivUnknown {
+		t.Errorf("an unshare with unread flags has effect %q", e.Privil.Effect)
 	}
 }
 

@@ -360,6 +360,7 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 		}
 		e.Capability = k
 		e.Privil = privPayload(&p)
+		e.Privil.Effect = privEffect(&p, rec.Ret >= 0)
 
 	case abi.EvtUnknown:
 		return ErrUnsetEventType
@@ -411,7 +412,7 @@ func kindForPrivOp(op abi.PrivOp) (capability.Kind, error) {
 		return capability.KindPrivSetuid, nil
 	case abi.OpCapset:
 		return capability.KindPrivCapSet, nil
-	case abi.OpUnshare, abi.OpSetns:
+	case abi.OpUnshare, abi.OpSetns, abi.OpClone:
 		return capability.KindPrivNamespace, nil
 	case abi.OpSeccomp:
 		return capability.KindPrivSeccomp, nil
@@ -445,6 +446,7 @@ var privOpNames = map[abi.PrivOp]string{
 	abi.OpSetgroups: "setgroups",
 	abi.OpCapset:    "capset",
 	abi.OpUnshare:   "unshare",
+	abi.OpClone:     "clone",
 	abi.OpSetns:     "setns",
 	abi.OpSeccomp:   "seccomp",
 }
@@ -626,6 +628,70 @@ func privPayload(p *abi.PrivPayload) *event.PrivPayload {
 		out.CapabilitiesAdded = capabilityDelta(p.Before.CapEffective, p.After.CapEffective)
 	}
 	return out
+}
+
+// initialUserns is the inode number of the user namespace the host starts in,
+// which the kernel fixes (PROC_USER_INIT_INO).
+const initialUserns = 0xEFFFFFFD
+
+// privEffect says what a privilege call did for the thread that made it. What a
+// new namespace is good for depends on what is done in it, so that is unknown. Programs that hold a privilege make
+// these calls to give it up, and that is not what the rules are about.
+//
+// The thread is measured against the user it runs for, which is its real user
+// ID: a set-user-ID program already has another effective one when it starts,
+// and going back to the real one is giving that up. Any other identity, and any
+// capability it did not hold, is a gain. So is a change of groups that cannot be
+// compared, because the record has only their number.
+func privEffect(p *abi.PrivPayload, ok bool) event.PrivEffect {
+	if !ok {
+		return event.PrivRefused
+	}
+	switch abi.PrivOp(p.Operation) {
+	case abi.OpSeccomp:
+		return event.PrivNoGain
+	case abi.OpUnshare:
+		// Without a namespace among its flags the call only stops sharing
+		// something between threads, such as the working directory.
+		if p.FieldsPresent&uint32(abi.FieldNsFlags) != 0 && namespaceName(p.NsFlags) == "" {
+			return event.PrivNoGain
+		}
+		return event.PrivUnknown
+	case abi.OpSetns, abi.OpClone:
+		return event.PrivUnknown
+	}
+	const need = abi.FieldBeforeCred | abi.FieldAfterCred | abi.FieldBeforeUserns | abi.FieldAfterUserns
+	if p.FieldsPresent&uint32(need) != uint32(need) {
+		return event.PrivUnknown
+	}
+	b, a := p.Before, p.After
+	if b.UIDReal != 0 {
+		for _, id := range [][3]uint32{
+			{b.UIDReal, a.UIDReal, b.UIDReal}, {b.UIDEffective, a.UIDEffective, b.UIDReal},
+			{b.UIDSaved, a.UIDSaved, b.UIDReal}, {b.UIDFs, a.UIDFs, b.UIDReal},
+			{b.GIDReal, a.GIDReal, b.GIDReal}, {b.GIDEffective, a.GIDEffective, b.GIDReal},
+			{b.GIDSaved, a.GIDSaved, b.GIDReal}, {b.GIDFs, a.GIDFs, b.GIDReal},
+		} {
+			// Inside a user namespace of its own a process may be any of the
+			// identities mapped into it. Root on the host is never one of them
+			// by right.
+			if id[0] != id[1] && id[1] != id[2] && (b.UsernsInum == initialUserns || id[1] == 0) {
+				return event.PrivGained
+			}
+		}
+		if abi.PrivOp(p.Operation) == abi.OpSetgroups && a.Ngroups > 0 && b.UsernsInum == initialUserns {
+			return event.PrivUnknown
+		}
+	}
+	if b.UsernsInum != a.UsernsInum {
+		return event.PrivUnknown
+	}
+	held := b.CapPermitted
+	if (a.CapEffective|a.CapPermitted|a.CapAmbient)&^held != 0 || a.CapInheritable&^(held|b.CapInheritable) != 0 ||
+		a.CapBounding&^b.CapBounding != 0 {
+		return event.PrivGained
+	}
+	return event.PrivNoGain
 }
 
 // kindForConnectFamily decides which capability a connect exercised.

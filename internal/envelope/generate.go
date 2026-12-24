@@ -284,8 +284,12 @@ var scratchWrites = []string{"/tmp/**", "/var/tmp/**", "/dev/shm/**", "/dev/null
 	"/dev/tty", "/dev/ptmx", "/dev/pts/**", "/proc/self/fd/*",
 	// What AppArmor puts in place of a descriptor a program may not inherit.
 	"/apparmor/.null",
-	// What a core dump would hold. Runtimes set it when they start.
-	"/proc/*/coredump_filter"}
+	// What a core dump would hold, which program goes first when memory runs
+	// out, and the names of threads. Runtimes set them when they start.
+	"/proc/*/coredump_filter", "/proc/*/oom_score_adj", "/proc/*/comm", "/proc/*/task/*/comm",
+	// Which users a new user namespace knows. The kernel allows a process its
+	// own, and asking for the namespace is judged as priv.namespace.
+	"/proc/*/uid_map", "/proc/*/gid_map", "/proc/*/setgroups"}
 
 // systemSockets answer questions or take log lines and start nothing.
 var systemSockets = []string{"/run/systemd/userdb/**", "/run/nscd/**", "/run/systemd/journal/**", "/dev/log"}

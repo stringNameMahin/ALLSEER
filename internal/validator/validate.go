@@ -145,6 +145,14 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		return res, nil
 	}
 
+	// Giving a privilege up needs nobody's leave, whatever the envelope covers.
+	if p := req.Event.Privil; p != nil && p.Effect == event.PrivNoGain {
+		res.Verdict = decision.VerdictWithinEnvelope
+		res.Reasoning = append(res.Reasoning, step("no privilege gained",
+			"%s gave the process no identity and no capability it did not have", p.Operation))
+		return res, nil
+	}
+
 	// --- 3. Is the envelope still in force? ---------------------------------
 	if expired {
 		// An expired envelope authorizes nothing, so evaluation stops here
@@ -161,6 +169,20 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		})
 		res.Reasoning = append(res.Reasoning, step("envelope expired",
 			"expired at %s, event at %s", req.Envelope.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)))
+		return res, nil
+	}
+
+	if p := req.Event.Privil; p != nil && p.Effect == event.PrivRefused {
+		res.Verdict = decision.VerdictOutsideEnvelope
+		res.Violations = append(res.Violations, Violation{
+			Type:       ViolationPrivilegeRefused,
+			Capability: req.Event.Capability,
+			Expected:   "no attempt to change privileges",
+			Observed:   p.Operation + ", refused by the kernel",
+			Detail:     "the kernel refused the call, so the process has what it had",
+			Severity:   severityFor(ViolationPrivilegeRefused, req.Event.Capability),
+		})
+		res.Reasoning = append(res.Reasoning, step("privilege refused", "the kernel refused %s", p.Operation))
 		return res, nil
 	}
 
@@ -728,6 +750,7 @@ var severityFloor = map[ViolationType]capability.Severity{
 	ViolationWorkspaceEscape:     capability.SeverityHigh,
 	ViolationEnvelopeExpired:     capability.SeverityHigh,
 	ViolationOtherProgram:        capability.SeverityHigh,
+	ViolationPrivilegeRefused:    capability.SeverityMedium,
 	ViolationUnresolvable:        capability.SeverityMedium,
 	ViolationUngrantedCapability: capability.SeverityMedium,
 	ViolationSelectorMismatch:    capability.SeverityMedium,

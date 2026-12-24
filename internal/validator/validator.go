@@ -137,6 +137,10 @@ const (
 	// told apart from a file nobody mentioned.
 	ViolationOtherProgram ViolationType = "other_program"
 
+	// ViolationPrivilegeRefused: the process asked for a privilege and the
+	// kernel said no, so nothing changed.
+	ViolationPrivilegeRefused ViolationType = "privilege_refused"
+
 	// ViolationUnresolvable: enrichment failed, so coverage could not be
 	// determined. Never treat this as allowed.
 	ViolationUnresolvable ViolationType = "unresolvable"
@@ -158,6 +162,7 @@ func AllViolationTypes() []ViolationType {
 		ViolationEnvelopeExpired,
 		ViolationWorkspaceEscape,
 		ViolationOtherProgram,
+		ViolationPrivilegeRefused,
 		ViolationUnresolvable,
 	}
 }

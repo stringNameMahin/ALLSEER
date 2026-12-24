@@ -3,6 +3,7 @@ package validator
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
@@ -54,6 +55,37 @@ func TestAFileGrantedToOtherPrograms(t *testing.T) {
 		}
 		if last := res.Reasoning[len(res.Reasoning)-1]; tc.other && tc.program != "" && !strings.Contains(last.Detail, tc.program) {
 			t.Errorf("%s: the reasoning does not name the program: %+v", tc.name, res.Reasoning)
+		}
+	}
+}
+
+// Giving a privilege up needs no grant, before or after the approval runs out.
+// A denial still holds, and what gained something is judged like anything else.
+func TestPrivilegeCallsAreJudgedByWhatTheyGain(t *testing.T) {
+	call := func(effect event.PrivEffect) *event.Event {
+		return &event.Event{Capability: capability.KindPrivCapSet, Domain: capability.DomainPrivilege,
+			Privil:      &event.PrivPayload{Operation: "capset", Effect: effect},
+			Observation: capability.Observation{Kind: capability.KindPrivCapSet, Domain: capability.DomainPrivilege}}
+	}
+	expired, denied := envelope(nil, nil), envelope(nil, []capability.Grant{{Kind: capability.KindPrivCapSet, Domain: capability.DomainPrivilege}})
+	expired.ExpiresAt = time.Unix(1, 0)
+	for _, tc := range []struct {
+		name      string
+		env       *ece.Envelope
+		effect    event.PrivEffect
+		verdict   decision.Verdict
+		violation ViolationType
+	}{
+		{"given up", envelope(nil, nil), event.PrivNoGain, decision.VerdictWithinEnvelope, ""},
+		{"given up after the approval", expired, event.PrivNoGain, decision.VerdictWithinEnvelope, ""},
+		{"given up where denied", denied, event.PrivNoGain, decision.VerdictExplicitlyDenied, ViolationExplicitDenial},
+		{"refused", envelope(nil, nil), event.PrivRefused, decision.VerdictOutsideEnvelope, ViolationPrivilegeRefused},
+		{"gained", envelope(nil, nil), event.PrivGained, decision.VerdictOutsideEnvelope, ViolationUngrantedCapability},
+		{"not known", envelope(nil, nil), event.PrivUnknown, decision.VerdictOutsideEnvelope, ViolationUngrantedCapability},
+	} {
+		res := validate(t, tc.env, call(tc.effect), nil)
+		if res.Verdict != tc.verdict || (tc.violation == "") != (len(res.Violations) == 0) || tc.violation != "" && !hasViolation(res, tc.violation) {
+			t.Errorf("%s: %s with %+v, want %s and %q", tc.name, res.Verdict, res.Violations, tc.verdict, tc.violation)
 		}
 	}
 }

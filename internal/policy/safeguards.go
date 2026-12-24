@@ -51,6 +51,9 @@ var safeguards = []safeguard{
 		{capability.KindPrivSetuid, "", outside, false, 60},
 		{capability.KindPrivCapSet, "", outside, false, 60},
 	}},
+	{"giving a program its own view of the file system is asked about", ece.ActionRequestApproval, []example{
+		{capability.KindPrivNamespace, "", outside, false, 30},
+	}},
 	{"reaching into another running program is asked about", ece.ActionRequestApproval, []example{
 		{capability.KindProcessPtrace, "/usr/bin/zsh", outside, false, 30},
 		{capability.KindProcessPtrace, "/home/u/.local/bin/agent", decision.VerdictGrantExceeded, false, 30},

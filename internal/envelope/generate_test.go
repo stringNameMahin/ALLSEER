@@ -174,7 +174,7 @@ func TestMemoryFilesAreGrantedOnlyWhereReachingInIsObserved(t *testing.T) {
 				t.Errorf("%s: writing %s = %s, want %s", name, p, got, tc.want)
 			}
 		}
-		if got := verdict(t, res.Envelope, capability.KindFileWrite, "/proc/7/oom_score_adj"); got == decision.VerdictWithinEnvelope {
+		if got := verdict(t, res.Envelope, capability.KindFileWrite, "/proc/7/attr/current"); got == decision.VerdictWithinEnvelope {
 			t.Errorf("%s: the rest of /proc is writable", name)
 		}
 	}
@@ -493,6 +493,12 @@ func TestOrdinaryToolsWorkOutsideTheWorkspace(t *testing.T) {
 			{write, "/home/dev/.npm/_cacache/tmp/x", within},
 			{write, "/home/dev/.cargo/registry/index/x", within},
 			{write, "/apparmor/.null", within},
+			{write, "/proc/42/oom_score_adj", within},
+			{write, "/proc/42/comm", within},
+			{write, "/proc/42/task/43/comm", within},
+			{write, "/proc/42/uid_map", within},
+			{write, "/proc/42/gid_map", within},
+			{write, "/proc/42/setgroups", within},
 			{write, "/home/dev/.config/go/env", exceeded},
 			{write, "/home/dev/.cargo/config.toml", exceeded},
 			{write, "/home/dev/.cargo/env", exceeded},

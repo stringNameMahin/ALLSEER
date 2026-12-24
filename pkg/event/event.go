@@ -380,7 +380,26 @@ type PrivPayload struct {
 	CapabilitiesAdded []string `json:"capabilities_added,omitempty"`
 
 	NamespaceType string `json:"namespace_type,omitempty"`
+
+	// Effect says whether the call gave the process anything. It is empty when
+	// that could not be told, and for a process in a new namespace, which
+	// depends on what it does there.
+	Effect PrivEffect `json:"effect,omitempty"`
 }
+
+// PrivEffect is what a call that sets identities, capabilities or a seccomp
+// filter did for the process that made it.
+type PrivEffect string
+
+const (
+	PrivUnknown PrivEffect = ""
+	// PrivGained: an identity or a capability it did not have.
+	PrivGained PrivEffect = "gained"
+	// PrivNoGain: it gave something up, or nothing changed.
+	PrivNoGain PrivEffect = "no_gain"
+	// PrivRefused: the kernel said no.
+	PrivRefused PrivEffect = "refused"
+)
 
 // Source produces events for the pipeline.
 //
