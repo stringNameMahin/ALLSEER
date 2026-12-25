@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -172,7 +173,9 @@ func (e *RuleEngine) ReloadSet(rs *RuleSet) error {
 func (e *RuleEngine) Rules() []Rule {
 	active := e.active.Load()
 	out := make([]Rule, len(active.rules))
-	copy(out, active.rules)
+	for i, r := range active.rules {
+		out[i] = r.clone()
+	}
 	return out
 }
 
@@ -188,7 +191,9 @@ func compile(rules []Rule, defaultAction ece.Action) (*ruleSet, error) {
 	}
 
 	ordered := make([]Rule, len(rules))
-	copy(ordered, rules)
+	for i, r := range rules {
+		ordered[i] = r.clone()
+	}
 
 	seen := make(map[string]bool, len(ordered))
 	for i := range ordered {
@@ -227,6 +232,9 @@ func validateRule(r *Rule) error {
 	if strings.TrimSpace(r.ID) == "" {
 		return fmt.Errorf("policy: rule at priority %d has no id", r.Priority)
 	}
+	if r.ID == DefaultRuleID {
+		return fmt.Errorf("policy: rule id %q is what records say when no rule matched", r.ID)
+	}
 	if !validAction(r.Action) {
 		return fmt.Errorf("policy: rule %q has action %q, want one of allow, warn, request_approval, block", r.ID, r.Action)
 	}
@@ -236,6 +244,21 @@ func validateRule(r *Rule) error {
 		}
 	}
 	return nil
+}
+
+// clone copies a rule with everything it points to.
+func (r Rule) clone() Rule {
+	c := &r.Match
+	c.Verdicts, c.Capabilities, c.Domains = slices.Clone(c.Verdicts), slices.Clone(c.Capabilities), slices.Clone(c.Domains)
+	c.ViolationTypes, c.RiskLevels = slices.Clone(c.ViolationTypes), slices.Clone(c.RiskLevels)
+	c.PathPatterns, c.Hosts, c.TaskTypes = slices.Clone(c.PathPatterns), slices.Clone(c.Hosts), slices.Clone(c.TaskTypes)
+	for _, f := range []**float64{&c.MinRiskScore, &c.MaxRiskScore, &c.MinConfidence} {
+		if *f != nil {
+			*f = new(**f)
+		}
+	}
+	r.Modes = slices.Clone(r.Modes)
+	return r
 }
 
 func validAction(a ece.Action) bool {

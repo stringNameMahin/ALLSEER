@@ -4,6 +4,11 @@
 set -e
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
-	echo "allseer: start the daemon with: systemctl enable --now allseerd"
+	if systemctl is-active --quiet allseerd; then
+		echo "allseer: the daemon still runs the version from before this upgrade."
+		echo "allseer: once no agent is running (allseerctl sessions), run: systemctl restart allseerd"
+	else
+		echo "allseer: start the daemon with: systemctl enable --now allseerd"
+	fi
 fi
 exit 0

@@ -30,7 +30,10 @@ cp -a @STAGE@/. %{buildroot}/
 %post
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
-	if [ "$1" -eq 1 ]; then
+	if systemctl is-active --quiet allseerd; then
+		echo "allseer: the daemon still runs the version from before this upgrade."
+		echo "allseer: once no agent is running (allseerctl sessions), run: systemctl restart allseerd"
+	elif [ "$1" -eq 1 ]; then
 		echo "allseer: start the daemon with: systemctl enable --now allseerd"
 	fi
 fi

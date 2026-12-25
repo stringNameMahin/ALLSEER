@@ -146,7 +146,7 @@ func TestPrivilegeScoringCannotLoosenTheBlockRule(t *testing.T) {
 		capability.KindPrivEscalate, capability.KindPrivSetuid, capability.KindPrivCapSet,
 	} {
 		t.Run(string(k), func(t *testing.T) {
-			e := privEvent("p-blocked", k, &event.PrivPayload{Operation: "setuid", OldUID: 1000, NewUID: 33})
+			e := privEvent("p-blocked", k, &event.PrivPayload{Operation: "setuid", OldUID: new(int32(1000)), NewUID: new(int32(33))})
 			before, after := runPriv(t, e, false), runPriv(t, e, true)
 
 			for _, pc := range []*ProcessingContext{before, after} {
@@ -175,8 +175,8 @@ func TestPrivilegeScoringCannotLoosenTheBlockRule(t *testing.T) {
 func TestPrivilegeEvidenceReachesTheDecision(t *testing.T) {
 	pc := runPriv(t, privEvent("p-caps", capability.KindPrivCapSet, &event.PrivPayload{
 		Operation:         "capset",
-		OldUID:            1000,
-		NewUID:            1000,
+		OldUID:            new(int32(1000)),
+		NewUID:            new(int32(1000)),
 		CapabilitiesAdded: []string{"CAP_SYS_ADMIN"},
 	}), true)
 
@@ -223,7 +223,7 @@ func TestAGrantedPrivilegeChangeIsAllowedAndRecorded(t *testing.T) {
 	)
 	pc := process(t, buildPrivPipeline(t, env, session.NewState(env.SessionID, env), true),
 		privEvent("p-granted", capability.KindPrivSetuid,
-			&event.PrivPayload{Operation: "setuid", OldUID: 1000, NewUID: 33}))
+			&event.PrivPayload{Operation: "setuid", OldUID: new(int32(1000)), NewUID: new(int32(33))}))
 
 	if pc.Validation.Verdict != decision.VerdictWithinEnvelope {
 		t.Fatalf("verdict = %q, want within_envelope", pc.Validation.Verdict)

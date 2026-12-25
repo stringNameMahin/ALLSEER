@@ -377,8 +377,10 @@ type TargetProcess struct {
 type PrivPayload struct {
 	Operation string `json:"operation"`
 
-	OldUID int32 `json:"old_uid,omitempty"`
-	NewUID int32 `json:"new_uid,omitempty"`
+	// OldUID and NewUID are the effective user before and after. Each is nil
+	// when it was not observed, which 0 could not say: 0 is root.
+	OldUID *int32 `json:"old_uid,omitempty"`
+	NewUID *int32 `json:"new_uid,omitempty"`
 
 	// CapabilitiesAdded lists Linux capabilities gained, e.g. "CAP_SYS_ADMIN".
 	CapabilitiesAdded []string `json:"capabilities_added,omitempty"`

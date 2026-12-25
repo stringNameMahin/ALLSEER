@@ -155,6 +155,21 @@ func TestRuntimeSweepClearsEmptyLeftoversAndFreezesLive(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = live.Kill(context.Background()); _ = live.Remove() })
 	startHeld(t, live, "while :; do sleep 0.05; done", nil)
+	left := filepath.Join(base, ".probe-left")
+	if err := os.Mkdir(left, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if c := m.Capabilities(); !c.Freeze || !c.Kill {
+		t.Fatalf("capabilities %+v", c)
+	}
+	was, _ := os.Stat(base)
+	time.Sleep(10 * time.Millisecond)
+	if c := m.Capabilities(); !c.Freeze || !c.Kill {
+		t.Fatalf("capabilities %+v when asked again", c)
+	}
+	if is, _ := os.Stat(base); !is.ModTime().Equal(was.ModTime()) {
+		t.Error("a cgroup was made to learn what was already known")
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if pop, _ := live.Populated(); pop {
@@ -182,6 +197,9 @@ func TestRuntimeSweepClearsEmptyLeftoversAndFreezesLive(t *testing.T) {
 	}
 	if _, err := os.Stat(empty.Path); !os.IsNotExist(err) {
 		t.Fatalf("the empty leftover survived the sweep: %v", err)
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Fatalf("a leftover probe survived the sweep: %v", err)
 	}
 	if _, err := os.Stat(live.Path); err != nil {
 		t.Fatalf("the populated group was removed: %v", err)

@@ -67,12 +67,9 @@ import (
 //     pkg/capability/table.go, with a reviewed BaselineSeverity per entry. It
 //     is produced by the catalog, not by a probe, so it means the same thing on
 //     every event of that kind.
-//   - Every field of PrivPayload is either free text with no vocabulary defined
-//     anywhere in the repository (Operation, NamespaceType), one-sided
-//     (CapabilitiesAdded), or ambiguous on its most important value (OldUID,
-//     NewUID — see the UID note below). And no probe writes any of them: there
-//     is no privilege decoder, and no replay fixture in test/testdata carries a
-//     privilege event at all.
+//   - The fields of PrivPayload say what the call was and what changed, one
+//     side of it only for capabilities (CapabilitiesAdded). Whether the change
+//     gave the process anything is decided by the decoder (Effect).
 //
 // Charging points off a field whose vocabulary has not been decided would be
 // scoring a guess, which is the objection correlation.go raises against scoring
@@ -106,19 +103,12 @@ import (
 // look identical to none. An empty CapabilitiesAdded is not evidence that
 // nothing changed, and is never scored as though it were.
 //
-// # The UID fields cannot answer the question they look like they answer
+// # The user IDs
 //
-// OldUID and NewUID are int32 tagged omitempty. Zero is uid 0 — root, the
-// single most consequential value either field can hold — and it is also what
-// an absent field decodes to, and what an encoder omits. A transition to root
-// and a record that never carried a UID are therefore the same two integers.
-//
-// This factor will not resolve that by guessing. It classifies the pair into
-// four states (see uidTransition), reports the literal values beside the
-// classification so a reader is never dependent on it, and charges nothing
-// either way. Fixing it belongs to pkg/event — dropping omitempty on both
-// fields makes zero mean zero — and is a wire-format change that should not
-// ride along inside a risk milestone.
+// OldUID and NewUID are nil when the record carries none, so a change to root
+// (0) reads as one. The pair is classified (see uidTransition) and reported
+// beside the literal values, and charges nothing: whether the change gave the
+// process anything is the payload's Effect.
 //
 // # A malformed payload is charged, not refused
 //
@@ -217,30 +207,16 @@ const (
 // representable, the compiler shows every place that has to change.
 const CapabilityDeltaAddedOnly = "added_only"
 
-// How the OldUID/NewUID pair reads.
-//
-// The classification is about the record, not about the process. Every state
-// below except UIDTransitionChanged is a statement that the record cannot
-// settle what happened, and none of them carries points.
+// How the OldUID/NewUID pair reads. None of these carries points.
 const (
-	// UIDTransitionChanged: both values are non-zero and differ. The one
-	// unambiguous shape, because neither value can be the zero an absent field
-	// decodes to.
+	// UIDTransitionChanged: both were observed and differ.
 	UIDTransitionChanged = "changed"
 
-	// UIDTransitionUnchanged: both values are non-zero and equal. A setuid to
-	// the identity the process already had is a real no-op and worth recording
-	// as one — but see the header: an unchanged UID is not evidence that the
-	// event changed nothing, because a capset moves no UID at all.
+	// UIDTransitionUnchanged: both were observed and are equal. The event may
+	// still have changed something: a capset moves no user ID at all.
 	UIDTransitionUnchanged = "unchanged"
 
-	// UIDTransitionAmbiguous: exactly one value is zero. Root is uid 0 and an
-	// absent field decodes to 0, so "dropped from root", "escalated to root",
-	// and "this half was never recorded" are the same integer.
-	UIDTransitionAmbiguous = "ambiguous"
-
-	// UIDTransitionUnrecorded: both values are zero. Almost certainly a payload
-	// that carried no UID data, and indistinguishable from root to root.
+	// UIDTransitionUnrecorded: at least one was not observed.
 	UIDTransitionUnrecorded = "unrecorded"
 )
 
@@ -398,33 +374,24 @@ func describePayload(p *event.PrivPayload, ev map[string]string) {
 		ev[EvidenceCapabilityDelta] = CapabilityDeltaAddedOnly
 	}
 
-	// The literals travel beside the classification, always, including in the
-	// unrecorded case where they are two zeroes. Recording them is what lets a
-	// reader see that the classification is a reading of the same two integers
-	// they are looking at rather than a separate claim.
 	ev[EvidenceUIDTransition] = uidTransition(p.OldUID, p.NewUID)
-	ev[EvidenceOldUID] = strconv.FormatInt(int64(p.OldUID), 10)
-	ev[EvidenceNewUID] = strconv.FormatInt(int64(p.NewUID), 10)
+	if p.OldUID != nil {
+		ev[EvidenceOldUID] = strconv.FormatInt(int64(*p.OldUID), 10)
+	}
+	if p.NewUID != nil {
+		ev[EvidenceNewUID] = strconv.FormatInt(int64(*p.NewUID), 10)
+	}
 }
 
-// uidTransition classifies the pair without resolving its ambiguity.
-//
-// The zero value is load-bearing in two incompatible ways at once — uid 0 is
-// root, and 0 is what an absent omitempty field decodes to — so three of the
-// four states below are statements that the record cannot settle what happened.
-// Guessing between them would put a claim about privilege escalation into an
-// audit log on the strength of a missing JSON key.
-func uidTransition(oldUID, newUID int32) string {
+// uidTransition classifies the pair.
+func uidTransition(oldUID, newUID *int32) string {
 	switch {
-	case oldUID == 0 && newUID == 0:
+	case oldUID == nil || newUID == nil:
 		return UIDTransitionUnrecorded
-	case oldUID == 0 || newUID == 0:
-		return UIDTransitionAmbiguous
-	case oldUID == newUID:
+	case *oldUID == *newUID:
 		return UIDTransitionUnchanged
-	default:
-		return UIDTransitionChanged
 	}
+	return UIDTransitionChanged
 }
 
 // TODO(risk): the payload fields are reported and never charged, because no
@@ -440,8 +407,3 @@ func uidTransition(oldUID, newUID int32) string {
 // concrete instance of pkg/event's standing TODO about generating the decoder
 // from the shared C layout. Writing the first consumer of the payload is what
 // surfaced it; resolving it belongs to pkg/event and bpf, not here.
-// TODO(event): OldUID and NewUID are tagged omitempty on a field whose zero
-// value is root. Dropping the tag is a one-line change to pkg/event and a
-// change to the recorded wire format, which is why it is not made here — but
-// until it is, UIDTransitionAmbiguous is the honest answer to the most
-// important privilege transition there is.

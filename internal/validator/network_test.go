@@ -307,3 +307,12 @@ func BenchmarkMatchHost(b *testing.B) {
 		})
 	}
 }
+
+// The linter refuses such a pattern, so it may not match either.
+func TestAPatternWithAnInterfaceNameMatchesNothing(t *testing.T) {
+	for _, host := range []string{"fe80::1", "fe80::1%eth0"} {
+		if MatchHost("fe80::1%eth0", host) {
+			t.Errorf("matched %q", host)
+		}
+	}
+}

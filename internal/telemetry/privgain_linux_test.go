@@ -6,6 +6,7 @@ package telemetry
 // pairs watch: by the program's own file, and by calls no tracepoint reports.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +76,7 @@ func TestRuntimeAProgramWithMoreRightsThanItsUserIsReported(t *testing.T) {
 		e := evs[1]
 		if e.Capability != capability.KindPrivEscalate || e.Privil.Effect != event.PrivGained || !e.Result.Succeeded ||
 			e.Result.OutcomeUnobserved || e.Process.Comm != filepath.Base(cmd.Path) || e.KernelTimestamp < evs[0].KernelTimestamp ||
-			e.Privil.OldUID != 65534 || e.Privil.NewUID != wantUID {
+			uids(e) != fmt.Sprintf("65534 -> %d", wantUID) {
 			t.Errorf("%s: %+v of %+v with result %+v", name, e.Privil, e.Process, e.Result)
 		}
 	}

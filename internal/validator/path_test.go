@@ -2,12 +2,14 @@ package validator
 
 import (
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMatchSegmentBoundaries(t *testing.T) {
@@ -399,5 +401,53 @@ func BenchmarkMatchPath(b *testing.B) {
 				MatchPath(bm.pattern, bm.path)
 			}
 		})
+	}
+}
+
+// matchSlowly is the definition: ** stands for any number of segments.
+func matchSlowly(pattern, path []string) bool {
+	if len(pattern) == 0 {
+		return len(path) == 0
+	}
+	if pattern[0] == "**" {
+		return matchSlowly(pattern[1:], path) || (len(path) > 0 && matchSlowly(pattern, path[1:]))
+	}
+	return len(path) > 0 && matchSegment(pattern[0], path[0]) && matchSlowly(pattern[1:], path[1:])
+}
+
+func TestSegmentsMatchAsDefined(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	pick := func(from []string, most int) []string {
+		out := make([]string, r.IntN(most+1))
+		for i := range out {
+			out[i] = from[r.IntN(len(from))]
+		}
+		return out
+	}
+	matched := 0
+	for range 200_000 {
+		pattern, path := pick([]string{"**", "**", "a", "b", "*"}, 6), pick([]string{"a", "b"}, 7)
+		want := matchSlowly(pattern, path)
+		if got := matchSegments(pattern, path); got != want {
+			t.Fatalf("pattern %v on %v: %v, want %v", pattern, path, got, want)
+		}
+		if want {
+			matched++
+		}
+	}
+	if matched < 10_000 {
+		t.Fatalf("only %d matches", matched)
+	}
+}
+
+// A pattern with many ** must not take time that doubles with each.
+func TestManyDoubleStarsAreCheap(t *testing.T) {
+	pattern, path := "/"+strings.Repeat("**/a/", 24)+"b", "/"+strings.Repeat("a/", 60)+"c"
+	start := time.Now()
+	if NewPathMatcher().Match(pattern, path) {
+		t.Error("matched")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("took %s", took)
 	}
 }

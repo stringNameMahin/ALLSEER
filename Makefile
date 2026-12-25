@@ -440,6 +440,14 @@ ci-unit: ## CI job: unit tests with race detector and coverage
 	if [ -n "$${GITHUB_STEP_SUMMARY:-}" ]; then cat $(CI_OUT)/unit.md >> "$$GITHUB_STEP_SUMMARY"; fi; \
 	exit $$status
 
+FUZZTIME ?= 20s
+.PHONY: fuzz
+fuzz: ## Feed each fuzz target new inputs for FUZZTIME (default 20s)
+	@/usr/bin/env grep -rn --include='*_test.go' '^func Fuzz' internal pkg | sed 's|/[^/]*:[0-9]*:func | |; s|(.*||' | \
+	while read -r dir target; do \
+		echo "$$dir $$target"; $(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZTIME) "./$$dir" || exit 1; \
+	done
+
 # Runs the binary ci-build compiled, as root, from the package directory so the
 # tests find ../../bpf/allseer.bpf.o. Building as the user keeps the Go caches
 # free of root-owned files.

@@ -644,10 +644,10 @@ func privPayload(p *abi.PrivPayload) *event.PrivPayload {
 		out.NamespaceType = namespaceName(cloneNewUser)
 	}
 	if present(abi.FieldBeforeCred) {
-		out.OldUID = int32(p.Before.UIDEffective)
+		out.OldUID = new(int32(p.Before.UIDEffective))
 	}
 	if present(abi.FieldAfterCred) {
-		out.NewUID = int32(p.After.UIDEffective)
+		out.NewUID = new(int32(p.After.UIDEffective))
 	}
 
 	comparableCreds := present(abi.FieldBeforeCred) && present(abi.FieldAfterCred)

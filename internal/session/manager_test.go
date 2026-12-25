@@ -518,7 +518,9 @@ func TestSealSkipsApprovalWhenTheEnvelopeCarriesOne(t *testing.T) {
 
 func TestApproveRecordsWhoAndWhen(t *testing.T) {
 	m, c, id := managerFor(t, ManagerConfig{RequireApproval: true})
+	created, _ := m.Get(context.Background(), id)
 	mustSeal(t, m, id)
+	sealed, _ := m.Get(context.Background(), id)
 
 	c.advance(90 * time.Second)
 	err := m.Approve(context.Background(), id, ece.ApprovalRecord{ApprovedBy: "ops", Method: "cli"})
@@ -538,6 +540,10 @@ func TestApproveRecordsWhoAndWhen(t *testing.T) {
 	}
 	if !s.Envelope.Approval.ApprovedAt.Equal(epoch.Add(90 * time.Second)) {
 		t.Errorf("ApprovedAt = %v, want the clock's time when it was stamped", s.Envelope.Approval.ApprovedAt)
+	}
+	// Others may be reading what they were given before.
+	if created.Envelope.Sealed || !sealed.Envelope.Sealed || sealed.Envelope.Approval != nil {
+		t.Error("an envelope changed after it was handed out")
 	}
 }
 

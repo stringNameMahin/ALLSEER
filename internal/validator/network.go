@@ -83,7 +83,7 @@ func (NetworkPatternMatcher) MatchPort(allowed []int, port int) bool {
 // fuzzed without constructing a matcher.
 func MatchHost(pattern, hostOrIP string) bool {
 	patternKind := ClassifyHost(pattern)
-	if patternKind == HostKindInvalid {
+	if patternKind == HostKindInvalid || strings.Contains(pattern, "%") {
 		return false
 	}
 

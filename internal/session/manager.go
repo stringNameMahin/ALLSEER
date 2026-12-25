@@ -455,7 +455,10 @@ func (m *MemoryManager) Seal(_ context.Context, sessionID string) error {
 	if blocking := validator.BlockingIssues(validator.LintEnvelope(env)); len(blocking) > 0 {
 		return fmt.Errorf("%w: %s: %s", ErrEnvelopeInadmissible, blocking[0].Field, blocking[0].Message)
 	}
-	env.Sealed = true
+	// Readers hold the envelope, so it is replaced and never changed.
+	sealed := *env
+	sealed.Sealed = true
+	rec.session.Envelope = &sealed
 
 	if m.cfg.RequireApproval && env.Approval == nil {
 		rec.session.State = StateAwaitingApproval
@@ -501,8 +504,9 @@ func (m *MemoryManager) Approve(_ context.Context, sessionID string, rec ece.App
 		rec.ApprovedAt = m.now()
 	}
 
-	approval := rec
-	s.session.Envelope.Approval = &approval
+	approval, env := rec, *s.session.Envelope
+	env.Approval = &approval
+	s.session.Envelope = &env
 	s.session.State = StateReady
 	return nil
 }

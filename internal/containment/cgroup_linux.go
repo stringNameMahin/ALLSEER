@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -21,6 +22,7 @@ const settleTimeout = 5 * time.Second
 type Manager struct {
 	base string
 	lock *os.File
+	full atomic.Bool // freeze and kill were both found
 }
 
 // NewManager returns a manager rooted at base, creating it if needed. An empty
@@ -42,15 +44,22 @@ func NewManager(base string) (*Manager, error) {
 // Base returns the directory session cgroups are created in.
 func (m *Manager) Base() string { return m.base }
 
-// Capabilities probes the base for cgroup.freeze and cgroup.kill.
+const probePrefix = ".probe-"
+
+// Capabilities probes the base for cgroup.freeze and cgroup.kill. The kernel
+// does not lose them, so it is not asked again once it has both.
 func (m *Manager) Capabilities() Capabilities {
-	probe, err := os.MkdirTemp(m.base, ".probe-")
+	if m.full.Load() {
+		return Capabilities{Freeze: true, Kill: true}
+	}
+	probe, err := os.MkdirTemp(m.base, probePrefix)
 	if err != nil {
 		return Capabilities{}
 	}
 	defer os.Remove(probe)
 	_, ferr := os.Stat(filepath.Join(probe, "cgroup.freeze"))
 	_, kerr := os.Stat(filepath.Join(probe, "cgroup.kill"))
+	m.full.Store(ferr == nil && kerr == nil)
 	return Capabilities{Freeze: ferr == nil, Kill: kerr == nil}
 }
 
@@ -100,6 +109,11 @@ func (m *Manager) Sweep(ctx context.Context) (SweepResult, error) {
 	groups, err := m.List()
 	if err != nil {
 		return out, err
+	}
+	// What a daemon that died while probing left. Never holds a process.
+	probes, _ := filepath.Glob(filepath.Join(m.base, probePrefix+"*"))
+	for _, p := range probes {
+		_ = os.Remove(p)
 	}
 	// Every group is told to freeze before any is waited for, so one that is
 	// slow to stop does not leave the rest running.

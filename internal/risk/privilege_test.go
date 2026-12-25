@@ -60,7 +60,7 @@ func priv(a *decision.RiskAssessment) *decision.Factor {
 // setuidPayload is the shape a decoder would plausibly produce, used wherever
 // the test is about something other than the payload itself.
 func setuidPayload() *event.PrivPayload {
-	return &event.PrivPayload{Operation: "setuid", OldUID: 1000, NewUID: 33}
+	return &event.PrivPayload{Operation: "setuid", OldUID: new(int32(1000)), NewUID: new(int32(33))}
 }
 
 // --- 1. which events the factor speaks about ----------------------------------------
@@ -253,8 +253,8 @@ func TestAGrantedPrivilegeChangeScoresZeroAndIsStillReported(t *testing.T) {
 func TestThePayloadReachesTheRecordVerbatim(t *testing.T) {
 	p := &event.PrivPayload{
 		Operation:         "capset",
-		OldUID:            1000,
-		NewUID:            33,
+		OldUID:            new(int32(1000)),
+		NewUID:            new(int32(33)),
 		CapabilitiesAdded: []string{"CAP_SYS_ADMIN", "CAP_NET_RAW"},
 		NamespaceType:     "user",
 	}
@@ -315,7 +315,7 @@ func TestReportedCapabilitiesAreLabelledOneSided(t *testing.T) {
 // capset moves no UID at all, so an unchanged UID says nothing about it.
 func TestANoOpChangeIsRecordedAndStillCharged(t *testing.T) {
 	noop := priv(score(t, privDeparture(capability.KindPrivSetuid,
-		&event.PrivPayload{Operation: "setuid", OldUID: 1000, NewUID: 1000})))
+		&event.PrivPayload{Operation: "setuid", OldUID: new(int32(1000)), NewUID: new(int32(1000))})))
 	if noop.Evidence[EvidenceUIDTransition] != UIDTransitionUnchanged {
 		t.Errorf("uid_transition = %q, want %q", noop.Evidence[EvidenceUIDTransition], UIDTransitionUnchanged)
 	}
@@ -326,38 +326,29 @@ func TestANoOpChangeIsRecordedAndStillCharged(t *testing.T) {
 
 // --- 4. the UID ambiguity, stated rather than resolved --------------------------------
 
-// OldUID and NewUID are omitempty on a field whose zero value is root, so three
-// of the four states below are statements that the record cannot settle what
-// happened. The table is the whole claim: a transition to root and a record
-// that never carried a UID are the same two integers, and the scorer says so
-// instead of picking.
-func TestTheUIDPairIsClassifiedWithoutGuessing(t *testing.T) {
+// A user ID that was not observed is not root, and a change to root is a change.
+func TestTheUIDPairIsClassifiedByWhatWasObserved(t *testing.T) {
+	uid := func(v int32) *int32 { return &v }
 	for _, tc := range []struct {
 		name           string
-		oldUID, newUID int32
+		oldUID, newUID *int32
 		want           string
+		old, new       string
 	}{
-		{"both absent, or root to root", 0, 0, UIDTransitionUnrecorded},
-		{"to root, or new_uid never recorded", 1000, 0, UIDTransitionAmbiguous},
-		{"from root, or old_uid never recorded", 0, 1000, UIDTransitionAmbiguous},
-		{"a real transition between two non-root ids", 1000, 33, UIDTransitionChanged},
-		{"a real no-op between two non-root ids", 1000, 1000, UIDTransitionUnchanged},
+		{"neither observed", nil, nil, UIDTransitionUnrecorded, "", ""},
+		{"only the one before", uid(1000), nil, UIDTransitionUnrecorded, "1000", ""},
+		{"only the one after", nil, uid(0), UIDTransitionUnrecorded, "", "0"},
+		{"to root", uid(1000), uid(0), UIDTransitionChanged, "1000", "0"},
+		{"from root", uid(0), uid(1000), UIDTransitionChanged, "0", "1000"},
+		{"root to root", uid(0), uid(0), UIDTransitionUnchanged, "0", "0"},
+		{"no change", uid(1000), uid(1000), UIDTransitionUnchanged, "1000", "1000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := priv(score(t, privDeparture(capability.KindPrivSetuid, &event.PrivPayload{
 				Operation: "setuid", OldUID: tc.oldUID, NewUID: tc.newUID,
 			})))
-			if got := f.Evidence[EvidenceUIDTransition]; got != tc.want {
-				t.Errorf("uid_transition = %q, want %q", got, tc.want)
-			}
-			// The literals travel beside the classification in every state,
-			// including the two-zero one, so a reader can check the reading
-			// against the same integers rather than take it on trust.
-			if _, ok := f.Evidence[EvidenceOldUID]; !ok {
-				t.Error("old_uid literal missing from the record")
-			}
-			if _, ok := f.Evidence[EvidenceNewUID]; !ok {
-				t.Error("new_uid literal missing from the record")
+			if got := f.Evidence; got[EvidenceUIDTransition] != tc.want || got[EvidenceOldUID] != tc.old || got[EvidenceNewUID] != tc.new {
+				t.Errorf("evidence %v, want %s from %q to %q", got, tc.want, tc.old, tc.new)
 			}
 		})
 	}
@@ -391,7 +382,7 @@ func TestAnAbsentPayloadIsChargedAndNamed(t *testing.T) {
 // named as such, and charged in full.
 func TestAMalformedPayloadIsChargedAndNamed(t *testing.T) {
 	f := priv(score(t, privDeparture(capability.KindPrivEscalate,
-		&event.PrivPayload{OldUID: 1000, NewUID: 33})))
+		&event.PrivPayload{OldUID: new(int32(1000)), NewUID: new(int32(33))})))
 	if f.Evidence[EvidencePrivEvidence] != PrivEvidenceMalformed {
 		t.Errorf("privilege_evidence = %q, want %q", f.Evidence[EvidencePrivEvidence], PrivEvidenceMalformed)
 	}
@@ -416,7 +407,7 @@ func TestUnreadableEvidenceNeverErrors(t *testing.T) {
 		nil,
 		{},
 		{Operation: "   "},
-		{Operation: "setuid", OldUID: 0, NewUID: 0},
+		{Operation: "setuid", OldUID: new(int32(0)), NewUID: new(int32(0))},
 	} {
 		for _, k := range capability.KindsInDomain(capability.DomainPrivilege) {
 			req := privDeparture(k, p)

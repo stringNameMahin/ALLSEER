@@ -1394,9 +1394,8 @@ func TestDecodePrivilegeHonoursFieldsPresent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if e.Privil.OldUID != 0 || e.Privil.NewUID != 0 {
-			t.Errorf("uids = %d -> %d; neither snapshot was observed, so neither may be reported",
-				e.Privil.OldUID, e.Privil.NewUID)
+		if e.Privil.OldUID != nil || e.Privil.NewUID != nil {
+			t.Error("a uid was reported although neither snapshot was observed")
 		}
 	})
 
@@ -1405,11 +1404,11 @@ func TestDecodePrivilegeHonoursFieldsPresent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if e.Privil.OldUID != 1000 {
-			t.Errorf("OldUID = %d, want 1000", e.Privil.OldUID)
+		if e.Privil.OldUID == nil || *e.Privil.OldUID != 1000 {
+			t.Errorf("OldUID = %v, want 1000", e.Privil.OldUID)
 		}
-		if e.Privil.NewUID != 0 {
-			t.Errorf("NewUID = %d; the after snapshot was not observed", e.Privil.NewUID)
+		if e.Privil.NewUID != nil {
+			t.Errorf("NewUID = %d; the after snapshot was not observed", *e.Privil.NewUID)
 		}
 	})
 
@@ -1418,10 +1417,17 @@ func TestDecodePrivilegeHonoursFieldsPresent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if e.Privil.OldUID != 1000 || e.Privil.NewUID != 0 {
-			t.Errorf("uids = %d -> %d, want 1000 -> 0", e.Privil.OldUID, e.Privil.NewUID)
+		if got := uids(e); got != "1000 -> 0" {
+			t.Errorf("uids = %s, want 1000 -> 0", got)
 		}
 	})
+}
+
+func uids(e *event.Event) string {
+	if e.Privil.OldUID == nil || e.Privil.NewUID == nil {
+		return "not observed"
+	}
+	return fmt.Sprintf("%d -> %d", *e.Privil.OldUID, *e.Privil.NewUID)
 }
 
 // The uid pair is the *effective* uid, not the real one.
@@ -1443,9 +1449,8 @@ func TestDecodePrivilegeReportsEffectiveUID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	if e.Privil.OldUID != 1001 || e.Privil.NewUID != 2001 {
-		t.Errorf("uids = %d -> %d, want the effective pair 1001 -> 2001",
-			e.Privil.OldUID, e.Privil.NewUID)
+	if got := uids(e); got != "1001 -> 2001" {
+		t.Errorf("uids = %s, want the effective pair 1001 -> 2001", got)
 	}
 }
 
@@ -1718,9 +1723,8 @@ func TestDecodePrivilegeReportsAttemptedChange(t *testing.T) {
 	if e.Result.Errno != "EPERM" {
 		t.Errorf("Errno = %q, want EPERM", e.Result.Errno)
 	}
-	if e.Privil.OldUID != e.Privil.NewUID {
-		t.Errorf("uids = %d -> %d; a refused call commits nothing",
-			e.Privil.OldUID, e.Privil.NewUID)
+	if got := uids(e); got != "1000 -> 1000" {
+		t.Errorf("uids = %s; a refused call commits nothing", got)
 	}
 	// The capability the record claims is the one it attempted, not a weaker
 	// one chosen because the attempt failed. A failed action is a governance

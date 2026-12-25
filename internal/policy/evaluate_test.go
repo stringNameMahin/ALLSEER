@@ -744,3 +744,33 @@ func BenchmarkEvaluate(b *testing.B) {
 		}
 	}
 }
+
+// The rules in force cannot be changed through the set they came from, or
+// through the copy they are listed in.
+func TestRulesInForceCannotBeChangedFromOutside(t *testing.T) {
+	least := 10.0
+	rs := set(ece.ActionAllow, rule("a", 1, ece.ActionBlock, Condition{
+		Capabilities: []capability.Kind{capability.KindFileRead}, PathPatterns: []string{"/secret/**"},
+		Hosts: []string{"10.0.0.1"}, TaskTypes: []string{"x"}, MinRiskScore: &least,
+	}))
+	rs.Rules[0].Modes = []Mode{ModeEnforce}
+	e := engine(t, rs)
+	spoil := func(r Rule) {
+		r.Match.Capabilities[0], r.Match.PathPatterns[0], r.Match.Hosts[0] = capability.KindFileWrite, "/other", "10.0.0.2"
+		r.Match.TaskTypes[0], r.Modes[0], *r.Match.MinRiskScore = "y", ModeMonitor, 99
+	}
+	spoil(rs.Rules[0])
+	spoil(e.Rules()[0])
+	r := e.Rules()[0]
+	if r.Match.Capabilities[0] != capability.KindFileRead || r.Match.PathPatterns[0] != "/secret/**" || r.Match.Hosts[0] != "10.0.0.1" ||
+		r.Match.TaskTypes[0] != "x" || r.Modes[0] != ModeEnforce || *r.Match.MinRiskScore != 10 {
+		t.Errorf("the rules in force changed: %+v", r)
+	}
+}
+
+func TestTheFallThroughIDIsReserved(t *testing.T) {
+	_, err := NewEngine(set(ece.ActionAllow, rule(DefaultRuleID, 1, ece.ActionBlock, Condition{})))
+	if err == nil || !strings.Contains(err.Error(), "no rule matched") {
+		t.Errorf("err = %v", err)
+	}
+}

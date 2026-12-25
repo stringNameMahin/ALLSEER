@@ -409,31 +409,31 @@ func segments(p string) []string {
 }
 
 // matchSegments walks pattern and path segment by segment. "**" is the only
-// construct that consumes more than one, and it backtracks.
+// construct that takes more than one. It takes none at first and one more each
+// time what follows does not fit. Only the last "**" seen has to: an earlier one
+// taking more could not reach anything the later one cannot.
 func matchSegments(pattern, path []string) bool {
-	for len(pattern) > 0 {
-		if pattern[0] == "**" {
-			rest := pattern[1:]
-			if len(rest) == 0 {
-				// A trailing ** absorbs whatever is left, including nothing.
-				return true
-			}
-			for i := 0; i <= len(path); i++ {
-				if matchSegments(rest, path[i:]) {
-					return true
-				}
-			}
+	p, s := 0, 0
+	star, from := -1, 0
+	for s < len(path) {
+		switch {
+		case p < len(pattern) && pattern[p] == "**":
+			star, from = p, s
+			p++
+		case p < len(pattern) && matchSegment(pattern[p], path[s]):
+			p++
+			s++
+		case star >= 0:
+			from++
+			p, s = star+1, from
+		default:
 			return false
 		}
-		if len(path) == 0 {
-			return false
-		}
-		if !matchSegment(pattern[0], path[0]) {
-			return false
-		}
-		pattern, path = pattern[1:], path[1:]
 	}
-	return len(path) == 0
+	for p < len(pattern) && pattern[p] == "**" {
+		p++
+	}
+	return p == len(pattern)
 }
 
 // matchSegment matches one segment, byte by byte.

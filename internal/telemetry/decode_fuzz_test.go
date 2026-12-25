@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +96,13 @@ func FuzzDecode(f *testing.F) {
 	put32(truncated, offExecArgc, math.MaxUint32)
 	f.Add(truncated)
 
+	// Records that end after the one name they carry.
+	for _, typ := range []abi.EventType{abi.EvtFileUnlink, abi.EvtFileChmod, abi.EvtFileWrite} {
+		short := newRecord(typ)
+		putStr(short, offFilePath, "/tmp/x")
+		f.Add(short[:offFilePath+len("/tmp/x")+1])
+	}
+
 	d := NewDecoder()
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -117,8 +125,10 @@ func FuzzDecode(f *testing.F) {
 			return
 		}
 
-		if len(raw) != abi.RecordSize {
-			t.Fatalf("accepted a %d-byte record; only %d is valid", len(raw), abi.RecordSize)
+		// A record about one name may end after it.
+		if n := len(raw); n != abi.RecordSize && (n > abi.RecordSize || raw[n-1] != 0 || e.File == nil ||
+			!slices.Contains([]abi.EventType{abi.EvtFileUnlink, abi.EvtFileChmod, abi.EvtFileWrite}, readType(raw))) {
+			t.Fatalf("accepted a %d-byte %s record with %+v", n, readType(raw), e.File)
 		}
 
 		// --- the vocabulary --------------------------------------------------
