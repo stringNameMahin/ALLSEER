@@ -775,6 +775,8 @@ func everyOutcome(t *testing.T) []outcome {
 		{"other program", private(), byProgram("/usr/bin/cat", "/home/u/.tool/token"), nil},
 		{"privilege refused", base(), &event.Event{Capability: capability.KindPrivSetuid, Domain: capability.DomainPrivilege,
 			Privil: &event.PrivPayload{Operation: "setuid", Effect: event.PrivRefused}}, nil},
+		{"privileged program", base(), &event.Event{Capability: capability.KindPrivEscalate, Domain: capability.DomainPrivilege,
+			Privil: &event.PrivPayload{Operation: event.PrivOpExec, Effect: event.PrivGained}}, nil},
 	}
 
 	out := make([]outcome, 0, len(cases))

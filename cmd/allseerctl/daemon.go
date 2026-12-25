@@ -129,6 +129,9 @@ func printStatus(out io.Writer, st *ipc.StatusResponse) {
 	}
 	fmt.Fprintf(w, "telemetry\t%s, %d probes attached, %d events, %d dropped\n", health, st.ProbesAttached,
 		st.Collector.EventsReceived, st.DroppedEvents)
+	if st.SkippedRuns > 0 {
+		fmt.Fprintf(w, "skipped\t%d probe runs on the whole computer: one operation of any program may be missing for each\n", st.SkippedRuns)
+	}
 	if st.SelfTest.Passed {
 		fmt.Fprintf(w, "self-test\t%s probes reported, %s ago\n", strings.Join(st.SelfTest.Proved, ", "),
 			time.Since(st.SelfTest.At).Round(time.Second))

@@ -255,6 +255,7 @@ func TestObserveSelectorlessDomains(t *testing.T) {
 	obs, err := Observe(&event.Event{
 		Capability: capability.KindPrivSetuid,
 		Privil:     &event.PrivPayload{Operation: "setuid"},
+		Process:    event.Process{Executable: "/usr/bin/caller"},
 	})
 	if err != nil {
 		t.Fatalf("Observe: %v", err)

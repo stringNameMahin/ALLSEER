@@ -94,6 +94,10 @@ type Loader interface {
 	// Attach attaches a named program to its hook.
 	Attach(ctx context.Context, programName string) error
 
+	// Detach takes one program off its hook. Detaching one that is not
+	// attached is not an error.
+	Detach(ctx context.Context, programName string) error
+
 	// DetachAll detaches every attached program.
 	DetachAll(ctx context.Context) error
 

@@ -36,6 +36,49 @@ rules:
       domains: [kernel]
     action: block
 
+  - id: becoming-another-user
+    description: >
+      sudo, su and the like were started. What they run answers to nobody's
+      approval: it can read every file and stop the monitoring. Install or
+      change what needs it yourself, outside the session.
+    priority: 994
+    enabled: true
+    match:
+      violation_types: [privileged_program]
+      path_patterns: [/**/sudo, /**/sudo.ws, /**/sudo-rs, /**/su, /**/su-rs, /**/doas, /**/pkexec]
+    action: block
+
+  - id: everyday-privileged-program
+    description: >
+      A system program that runs with rights of its own to do one harmless
+      thing, such as sending a ping or listing what is mounted.
+    priority: 993
+    enabled: true
+    match:
+      violation_types: [privileged_program]
+      path_patterns:
+        - /usr/bin/ping
+        - /usr/bin/mtr-packet
+        - /usr/sbin/mtr-packet
+        - /usr/bin/mount
+        - /usr/bin/umount
+        - /usr/bin/fusermount
+        - /usr/bin/fusermount3
+        - /usr/bin/ssh-agent
+        - /usr/sbin/unix_chkpwd
+        - /usr/bin/unix_chkpwd
+    action: warn
+
+  - id: privileged-program
+    description: >
+      Any other program whose file gives it more than its user has. It can do
+      things the agent cannot, and an error in one is a way to become root.
+    priority: 992
+    enabled: true
+    match:
+      violation_types: [privileged_program]
+    action: request_approval
+
   - id: privilege-refused
     description: >
       A process asked to become another user, to hold a capability or for a

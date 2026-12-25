@@ -46,6 +46,7 @@ type Telemetry interface {
 	DetachSession(ctx context.Context, sessionID string) error
 	Coverage() telemetry.Coverage
 	CollectorStats() telemetry.CollectorStats
+	SkippedRuns() uint64
 	// TakeLoss returns the records lost for a session that no event has
 	// reported yet, and forgets them.
 	TakeLoss(ctx context.Context, sessionID string) uint64

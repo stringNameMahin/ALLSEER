@@ -138,6 +138,9 @@ func Validate(c *Config) []Issue {
 	if err := telemetry.CheckRingBufferSize(c.Telemetry.RingBufferSize); err != nil {
 		fatal("telemetry.ring_buffer_size", "%v", err)
 	}
+	if err := telemetry.CheckProbeNames(c.Telemetry.EnabledProbes); err != nil {
+		fatal("telemetry.enabled_probes", "%v", err)
+	}
 	if c.Telemetry.EventChannelSize <= 0 {
 		fatal("telemetry.event_channel_size", "must be positive")
 	}

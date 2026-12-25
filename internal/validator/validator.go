@@ -141,6 +141,11 @@ const (
 	// kernel said no, so nothing changed.
 	ViolationPrivilegeRefused ViolationType = "privilege_refused"
 
+	// ViolationPrivilegedProgram: a program was started whose file gives it
+	// more than its user has, such as one that runs as root for everyone. The
+	// rules tell these apart by path, so it is not simply a privilege gained.
+	ViolationPrivilegedProgram ViolationType = "privileged_program"
+
 	// ViolationUnresolvable: enrichment failed, so coverage could not be
 	// determined. Never treat this as allowed.
 	ViolationUnresolvable ViolationType = "unresolvable"
@@ -163,6 +168,7 @@ func AllViolationTypes() []ViolationType {
 		ViolationWorkspaceEscape,
 		ViolationOtherProgram,
 		ViolationPrivilegeRefused,
+		ViolationPrivilegedProgram,
 		ViolationUnresolvable,
 	}
 }

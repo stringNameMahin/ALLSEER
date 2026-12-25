@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stringNameMahin/ALLSEER/internal/validator"
 	"github.com/stringNameMahin/ALLSEER/pkg/capability"
 	"github.com/stringNameMahin/ALLSEER/pkg/decision"
 	"github.com/stringNameMahin/ALLSEER/pkg/ece"
@@ -20,6 +21,15 @@ import (
 const defaultRuleSetPath = "../../configs/rules.default.yaml"
 
 // --- helpers ----------------------------------------------------------------
+
+// privilegedProgram is the start of a program that has more from its file than
+// its user has.
+func privilegedProgram(path string) *event.Event {
+	return &event.Event{Capability: capability.KindPrivEscalate, Domain: capability.DomainPrivilege,
+		Privil:      &event.PrivPayload{Operation: event.PrivOpExec, Effect: event.PrivGained},
+		Process:     event.Process{Executable: path},
+		Observation: capability.Observation{Kind: capability.KindPrivEscalate, Domain: capability.DomainPrivilege, Target: path}}
+}
 
 // minimal is a well-formed rule set as a literal, so a case can change exactly
 // one thing and show what that one thing costs.
@@ -122,6 +132,42 @@ func TestDefaultRuleSetDecidesTheCasesItNames(t *testing.T) {
 				Validation: result(decision.VerdictWithinEnvelope),
 			},
 			wantRule:   "kernel-surface-tampering",
+			wantAction: ece.ActionBlock,
+		},
+		{
+			name: "sudo is blocked wherever it is installed",
+			req: EvaluateRequest{
+				Event:      privilegedProgram("/usr/lib/cargo/bin/sudo"),
+				Validation: result(decision.VerdictOutsideEnvelope, validator.ViolationPrivilegedProgram),
+			},
+			wantRule:   "becoming-another-user",
+			wantAction: ece.ActionBlock,
+		},
+		{
+			name: "a ping after the approval ran out is still only reported",
+			req: EvaluateRequest{
+				Event:      privilegedProgram("/usr/bin/ping"),
+				Validation: result(decision.VerdictOutsideEnvelope, validator.ViolationEnvelopeExpired, validator.ViolationPrivilegedProgram),
+			},
+			wantRule:   "everyday-privileged-program",
+			wantAction: ece.ActionWarn,
+		},
+		{
+			name: "a program that is only called ping asks a human",
+			req: EvaluateRequest{
+				Event:      privilegedProgram("/home/dev/bin/ping"),
+				Validation: result(decision.VerdictOutsideEnvelope, validator.ViolationPrivilegedProgram),
+			},
+			wantRule:   "privileged-program",
+			wantAction: ece.ActionRequestApproval,
+		},
+		{
+			name: "a privilege no program's file explains is blocked",
+			req: EvaluateRequest{
+				Event:      &event.Event{Capability: capability.KindPrivEscalate, Domain: capability.DomainPrivilege},
+				Validation: result(decision.VerdictOutsideEnvelope, validator.ViolationUngrantedCapability),
+			},
+			wantRule:   "privilege-escalation",
 			wantAction: ece.ActionBlock,
 		},
 		{

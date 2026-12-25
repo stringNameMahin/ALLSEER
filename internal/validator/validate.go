@@ -169,6 +169,9 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		})
 		res.Reasoning = append(res.Reasoning, step("envelope expired",
 			"expired at %s, event at %s", req.Envelope.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)))
+		if err == nil && privilegedProgram(req.Event) {
+			res.Violations = append(res.Violations, privilegedProgramViolation(obs))
+		}
 		return res, nil
 	}
 
@@ -300,6 +303,11 @@ func (v *DefaultValidator) Validate(_ context.Context, req ValidateRequest) (*Re
 		})
 		res.Reasoning = append(res.Reasoning, step("selector mismatch",
 			"%s is granted but not for %q", obs.Kind, obs.Target))
+	} else if privilegedProgram(req.Event) {
+		res.Verdict = decision.VerdictOutsideEnvelope
+		res.Violations = append(res.Violations, privilegedProgramViolation(obs))
+		res.Reasoning = append(res.Reasoning, step("privileged program",
+			"%s runs with more than its user has", describeTarget(obs)))
 	} else {
 		res.Verdict = decision.VerdictOutsideEnvelope
 		res.Violations = append(res.Violations, Violation{
@@ -705,6 +713,23 @@ func few(patterns []string) string {
 		return fmt.Sprint(patterns)
 	}
 	return fmt.Sprintf("%v and %d more", patterns[:shown], len(patterns)-shown)
+}
+
+// privilegedProgram says whether an event is the start of a program that got
+// more from its file than its user has.
+func privilegedProgram(ev *event.Event) bool {
+	return ev.Privil != nil && ev.Privil.Operation == event.PrivOpExec
+}
+
+func privilegedProgramViolation(obs capability.Observation) Violation {
+	return Violation{
+		Type:       ViolationPrivilegedProgram,
+		Capability: obs.Kind,
+		Expected:   "programs that run with their user's own rights",
+		Observed:   describeTarget(obs),
+		Detail:     "the program's file gives it an identity or a capability its user does not have",
+		Severity:   severityFor(ViolationPrivilegedProgram, obs.Kind),
+	}
 }
 
 func describeTarget(obs capability.Observation) string {

@@ -378,10 +378,10 @@ func TestRuntimePrivEveryOperationCarriesItsOwnEnum(t *testing.T) {
 
 	// Every enumerator the ABI declares apart from UNKNOWN was produced, which
 	// is what makes the "no two the same" check above exhaustive rather than
-	// merely consistent. Clone has no pair here;
-	// TestRuntimeCloneIntoItsOwnMountsIsReported covers it.
+	// merely consistent. The ones that are no call of their own have no pair here:
+	// see TestRuntimeCloneIntoItsOwnMountsIsReported and privgain_linux_test.go.
 	for _, op := range abi.AllPrivOps() {
-		if op == abi.OpUnknown || op == abi.OpClone {
+		if op == abi.OpUnknown || op == abi.OpClone || op == abi.OpExec || op == abi.OpCommit {
 			continue
 		}
 		if _, ok := seen[op]; !ok {

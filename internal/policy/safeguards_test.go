@@ -56,6 +56,7 @@ func TestATakenAwaySafeguardIsNamed(t *testing.T) {
 	}{
 		"kernel rule off":      {off("kernel-surface-tampering"), "changing the kernel"},
 		"privilege rule off":   {off("privilege-escalation"), "gaining privileges"},
+		"sudo rule off":        {off("becoming-another-user"), "becoming another user"},
 		"denial rule off":      {off("envelope-explicit-denial"), "what the envelope denies"},
 		"egress rule off":      {off("unexpected-network-egress"), "network connection"},
 		"socket rule off":      {off("outside-session-service"), "outside the session"},

@@ -13,9 +13,8 @@ import (
 // resolves the attach point from each program's SEC(), so the tracepoint is
 // named in one place — the C file — and not restated here.
 //
-// Attaching is per program and the caller chooses which: the loader has no list
-// of "all probes" and deliberately does not honour Config.EnabledProbes, for
-// the reason recorded at the foot of this file.
+// The loader attaches one program at a time and the caller chooses which.
+// LiveCollector attaches whole families, by Config.EnabledProbes.
 const (
 	// ProgProcExec is the sched_process_exec program, emitting
 	// ALLSEER_EVT_PROC_EXEC.
@@ -138,6 +137,15 @@ const (
 	// ProgMountNS is the fentry/copy_mnt_ns program, which reports a clone(2)
 	// that gives the new process mounts of its own.
 	ProgMountNS = "mount_ns"
+
+	// ProgExecCreds is the fentry/security_bprm_committing_creds program. It
+	// keeps the credentials an exec is about to replace when the program's file
+	// gives it more than they did, and ProgProcExec reports the change.
+	ProgExecCreds = "exec_creds"
+
+	// ProgCredCommit is the fentry/commit_creds program: whatever a process
+	// gains through no exec and no call the privilege pairs are attached to.
+	ProgCredCommit = "cred_commit"
 )
 
 // The privilege programs, one enter/exit pair per credential syscall, all
@@ -199,10 +207,7 @@ const (
 // event, and no way to tell the difference between "this syscall was never
 // called" and "this half was never attached".
 //
-// It is not a general "all probes" list and does not make one: the loader still
-// has no such concept, still attaches per program, and still does not honour
-// Config.EnabledProbes. A caller that wants exec, exit, openat and connect
-// without privilege telemetry simply does not range over this.
+// It is not a general "all probes" list: AllProbes is that.
 func ProgPrivPairs() []string {
 	return []string{
 		ProgPrivSetuidEnter, ProgPrivSetuidExit,
@@ -282,6 +287,11 @@ const (
 
 	// FamilyMountNS is the one-program family over copy_mnt_ns.
 	FamilyMountNS = "mount_ns"
+
+	// FamilyPrivilegeGain holds the two programs that see privileges gained
+	// without one of the credential syscalls. ProgCredCommit alone would report
+	// every exec of a set-user-ID program as something no exec explains.
+	FamilyPrivilegeGain = "privilege_gain"
 )
 
 // PrivFamilyFor names the family carrying one credential syscall.
@@ -566,6 +576,28 @@ func AllProbes() []ProbeDescriptor {
 			// clone and clone3 are not listed, so the coverage report goes on
 			// saying they are not watched: their other namespaces are not.
 		},
+		{
+			Name:        ProgExecCreds,
+			Family:      FamilyPrivilegeGain,
+			Type:        probeTypeFentry,
+			AttachPoint: "security_bprm_committing_creds",
+			Emits:       abi.EvtPrivChange,
+			PrivOp:      abi.OpExec,
+			Optional:    true,
+			SuccessOnly: true,
+			Syscalls:    []string{"execve", "execveat"},
+		},
+		{
+			Name:        ProgCredCommit,
+			Family:      FamilyPrivilegeGain,
+			Type:        probeTypeFentry,
+			AttachPoint: "commit_creds",
+			Emits:       abi.EvtPrivChange,
+			PrivOp:      abi.OpCommit,
+			Optional:    true,
+			SuccessOnly: true,
+			Syscalls:    []string{"setuid", "setreuid", "setresuid", "capset"},
+		},
 	}
 
 	// The twenty-two privilege programs are generated from the syscall list for
@@ -595,6 +627,21 @@ func AllProbes() []ProbeDescriptor {
 		)
 	}
 	return out
+}
+
+// CheckProbeNames refuses a name that is no program and no family. An unknown
+// one would otherwise switch off what its writer meant to keep.
+func CheckProbeNames(names []string) error {
+	known := map[string]bool{}
+	for _, d := range AllProbes() {
+		known[d.Name], known[d.Family] = true, true
+	}
+	for _, n := range names {
+		if !known[n] {
+			return fmt.Errorf("telemetry: enabled_probes names %q, which is no probe", n)
+		}
+	}
+	return nil
 }
 
 // ProbeFamily describes one degradation unit.

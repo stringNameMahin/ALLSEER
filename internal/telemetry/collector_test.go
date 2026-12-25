@@ -26,6 +26,7 @@ type fakeLoader struct {
 	raw       chan []byte
 	tracked   map[uint64]bool
 	refuse    map[string]bool
+	stuck     map[string]bool // cannot be detached
 	drops     uint64
 	lost      map[uint64]uint64 // per cgroup
 	lookupErr error
@@ -55,6 +56,15 @@ func (f *fakeLoader) Attach(_ context.Context, name string) error {
 		return errors.New("refused by test")
 	}
 	f.attached = append(f.attached, name)
+	return nil
+}
+func (f *fakeLoader) Detach(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stuck[name] {
+		return errors.New("stuck")
+	}
+	f.attached = slices.DeleteFunc(f.attached, func(a string) bool { return a == name })
 	return nil
 }
 func (f *fakeLoader) DetachAll(context.Context) error { return nil }
@@ -353,6 +363,73 @@ func TestCollectorReportsPartialCoverage(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the refused probe is not reported with its error")
+	}
+}
+
+// Whichever half of a pair is refused, neither stays attached: the hooks beside
+// the pair leave a call to it as soon as they see its first half.
+func TestCollectorAttachesAFamilyWholeOrNotAtAll(t *testing.T) {
+	for _, tc := range []struct{ refused, other string }{
+		{telemetry.ProgOpenatExit, telemetry.ProgOpenatEnter},
+		{telemetry.ProgOpenatEnter, telemetry.ProgOpenatExit},
+		{telemetry.ProgConnectExit, telemetry.ProgConnectEnter},
+		{telemetry.ProgCredCommit, telemetry.ProgExecCreds},
+	} {
+		f := newFakeLoader()
+		f.refuse[tc.refused] = true
+		c := startCollector(t, f, 4)
+		if slices.Contains(f.attached, tc.other) {
+			t.Errorf("%s stayed attached without %s", tc.other, tc.refused)
+		}
+		for _, p := range c.Probes() {
+			switch p.Name {
+			case tc.refused:
+				if p.Attached || !strings.Contains(p.Error, "refused by test") {
+					t.Errorf("%s: attached %v, error %q", p.Name, p.Attached, p.Error)
+				}
+			case tc.other:
+				if p.Attached || !strings.Contains(p.Error, tc.refused) {
+					t.Errorf("%s: attached %v, error %q, want it to name %s", p.Name, p.Attached, p.Error, tc.refused)
+				}
+			default:
+				if !p.Attached {
+					t.Errorf("%s was left out for another family's sake: %s", p.Name, p.Error)
+				}
+			}
+		}
+	}
+
+	// One that will not come off is reported as what it is.
+	f := newFakeLoader()
+	f.refuse[telemetry.ProgOpenatExit] = true
+	f.stuck = map[string]bool{telemetry.ProgOpenatEnter: true}
+	for _, p := range startCollector(t, f, 4).Probes() {
+		if p.Name == telemetry.ProgOpenatEnter && (!p.Attached || !strings.Contains(p.Error, "stuck")) {
+			t.Errorf("%+v, want attached with the reason", p)
+		}
+	}
+}
+
+// Naming one program of a pair means the pair.
+func TestCollectorEnablesWholeFamilies(t *testing.T) {
+	f := newFakeLoader()
+	c, err := telemetry.NewLiveCollector(telemetry.Config{EnabledProbes: []string{telemetry.ProgOpenatExit, telemetry.FamilySocketConnect}},
+		telemetry.CollectorOptions{Loader: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	want := []string{telemetry.ProgProcExec, telemetry.ProgProcExit, telemetry.ProgOpenatEnter, telemetry.ProgOpenatExit, telemetry.ProgSocketConnect}
+	if !slices.Equal(f.attached, want) {
+		t.Errorf("attached %q, want %q", f.attached, want)
+	}
+	for _, p := range c.Probes() {
+		if !p.Attached && p.Error != "not enabled by configuration" {
+			t.Errorf("%s: %q", p.Name, p.Error)
+		}
 	}
 }
 

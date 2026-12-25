@@ -44,6 +44,8 @@ type fakeTel struct {
 	loss uint64
 	// dropped is the collector's cumulative loss count.
 	dropped atomic.Uint64
+	// skipped is the probe runs the kernel left out.
+	skipped atomic.Uint64
 	// behind says records wait where the daemon cannot count them.
 	behind atomic.Bool
 	// families replaces the default family coverage.
@@ -64,6 +66,7 @@ func (f *fakeTel) Stats() event.SourceStats    { return event.SourceStats{} }
 func (f *fakeTel) CollectorStats() telemetry.CollectorStats {
 	return telemetry.CollectorStats{SourceStats: event.SourceStats{DroppedEvents: f.dropped.Load()}, Backlogged: f.behind.Load()}
 }
+func (f *fakeTel) SkippedRuns() uint64 { return f.skipped.Load() }
 func (f *fakeTel) TakeLoss(context.Context, string) uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

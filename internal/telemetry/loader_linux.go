@@ -44,6 +44,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -418,6 +419,73 @@ func (l *BPFLoader) Attach(ctx context.Context, programName string) error {
 	return nil
 }
 
+// Detach takes one program off its hook. The object stays loaded, so the program
+// can be attached again.
+func (l *BPFLoader) Detach(ctx context.Context, programName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.readyLocked(); err != nil {
+		return err
+	}
+	link, ok := l.links[programName]
+	if !ok {
+		return nil
+	}
+	if err := link.Destroy(); err != nil {
+		return fmt.Errorf("telemetry: detaching %q: %w", programName, err)
+	}
+	delete(l.links, programName)
+	return nil
+}
+
+// SkippedRuns adds up how often the kernel left out a run of an attached program
+// because the program was already running on that CPU. Kernels before 5.12 do
+// not count it, and neither does this then.
+func (l *BPFLoader) SkippedRuns() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.readyLocked() != nil {
+		return 0
+	}
+	var total uint64
+	for name := range l.links {
+		prog, err := l.module.GetProgram(name)
+		if err != nil {
+			continue
+		}
+		total += recursionMisses(prog.FileDescriptor())
+	}
+	return total
+}
+
+// recursionMisses asks the kernel about one loaded program.
+func recursionMisses(fd int) uint64 {
+	const (
+		objGetInfoByFD = 15
+		// Where struct bpf_prog_info holds recursion_misses, and where it ends.
+		offset, size = 208, 216
+	)
+	var info [size]byte
+	attr := struct {
+		fd, length uint32
+		info       uint64
+	}{uint32(fd), size, uint64(uintptr(unsafe.Pointer(&info[0])))}
+	// The number of bpf(2), which package syscall does not know.
+	number := uintptr(321)
+	if runtime.GOARCH == "arm64" {
+		number = 280
+	}
+	_, _, errno := syscall.Syscall(number, objGetInfoByFD, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr))
+	runtime.KeepAlive(&info)
+	if errno != 0 {
+		return 0
+	}
+	return binary.NativeEndian.Uint64(info[offset:])
+}
+
 // Probes reports per-program load and attach status, in declaration order.
 //
 // The loader owns this because the loader is what knows: which programs the
@@ -782,12 +850,6 @@ func (l *BPFLoader) readyLocked() error {
 // decoder, this one stalls the kernel ring drain and loses records. Adding the
 // field belongs with the collector, which is what will have to react to the
 // loss.
-// TODO(telemetry): Config.EnabledProbes is not consulted here. The Loader
-// interface attaches one named program at a time, so which ones to attach is a
-// decision the caller already expresses by choosing what to call Attach with,
-// and making Load honour the list too would put the same policy in two places.
-// The collector is where it belongs, together with the ProbeInfo it has to
-// report for probes it deliberately did not attach.
 
 // probeErrorLocked reports why a program is not running: the attach error when
 // one was recorded, otherwise the reason it was never loaded. A program left

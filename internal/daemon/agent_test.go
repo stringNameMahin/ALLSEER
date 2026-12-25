@@ -184,8 +184,10 @@ func TestSummariesCoverEveryKindOfOperation(t *testing.T) {
 		{`ipc.unixsocket on "/run/x"`, `connected to the local service "/run/x".`, "may have been sent"},
 		{`process.ptrace on "/usr/bin/zsh"`, `reached into the running program "/usr/bin/zsh".`, "close and restart it"},
 		{`priv.namespace on ""`, "started a sandbox or container, in which files can have other names than outside.", "names that hide what they are"},
-		{`priv.setuid on ""`, "changed which user it is.", "does not undo it"},
-		{`priv.capset on ""`, "changed its privileges.", "does not undo it"},
+		{`priv.setuid on ""`, "changed which user it is.", "with those rights"},
+		{`priv.capset on ""`, "changed its privileges.", "with those rights"},
+		{`priv.escalate on "/usr/bin/newgrp"`, `started "/usr/bin/newgrp", which runs with more rights than you have.`, "with those rights"},
+		{`priv.escalate on ""`, "gained rights you do not have.", "with those rights"},
 		{`fs.read on ""`, "opened for reading something that could not be named.", "consider replacing it"},
 		{"", "did something that could not be named.", "does not undo it"},
 	} {

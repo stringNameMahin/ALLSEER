@@ -61,6 +61,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/stringNameMahin/ALLSEER/internal/telemetry/abi"
@@ -370,7 +371,7 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 
 	case abi.EvtPrivChange:
 		p := rec.Priv()
-		k, err := kindForPrivOp(abi.PrivOp(p.Operation))
+		k, err := privKind(&p)
 		if err != nil {
 			return err
 		}
@@ -404,16 +405,10 @@ func decodePayload(rec *abi.Event, e *event.Event) error {
 // capset is priv.capset, unshare and setns are priv.namespace, seccomp is
 // priv.seccomp.
 //
-// priv.escalate is never returned, and its absence is the design rather than an
-// omission. The catalog describes it as "Gain privileges, by any mechanism",
-// which is a claim about the difference between two states and not about which
-// syscall was called — no operation value implies it, and the header says so at
-// the enum. Deriving it belongs downstream, where both snapshots are in hand
-// and where the user-namespace scope of a capability set can be taken into
-// account: unshare(CLONE_NEWUSER) hands the caller a full capability set inside
-// the namespace it just created, and a consumer that read that as escalation
-// would block every containerized build step on the host, because
-// configs/rules.default.yaml blocks priv.escalate terminally.
+// priv.escalate is for the two operations that are no syscall and are reported
+// only for a gain: a program whose file gives it more than its caller had, and
+// credentials taken into use by a way none of the others covers. The second can
+// also be a new user namespace, and privKind tells that apart.
 //
 // Two values are refused rather than mapped. ALLSEER_PRIV_OP_UNKNOWN is the
 // zero a cleared payload holds, and an operation outside the enum means the
@@ -432,10 +427,23 @@ func kindForPrivOp(op abi.PrivOp) (capability.Kind, error) {
 		return capability.KindPrivNamespace, nil
 	case abi.OpSeccomp:
 		return capability.KindPrivSeccomp, nil
+	case abi.OpExec, abi.OpCommit:
+		return capability.KindPrivEscalate, nil
 	case abi.OpUnknown:
 		return "", ErrUnsetPrivOp
 	}
 	return "", fmt.Errorf("%w: %s", ErrUnknownPrivOp, op)
+}
+
+// privKind is kindForPrivOp for a record, whose snapshots can say more than its
+// operation. A process that made or entered a user namespace holds every
+// capability there and none outside, which is no escalation.
+func privKind(p *abi.PrivPayload) (capability.Kind, error) {
+	const both = uint32(abi.FieldBeforeUserns | abi.FieldAfterUserns)
+	if abi.PrivOp(p.Operation) == abi.OpCommit && p.FieldsPresent&both == both && p.Before.UsernsInum != p.After.UsernsInum {
+		return capability.KindPrivNamespace, nil
+	}
+	return kindForPrivOp(abi.PrivOp(p.Operation))
 }
 
 // privOpNames is the operation vocabulary as event.PrivPayload.Operation spells
@@ -465,6 +473,8 @@ var privOpNames = map[abi.PrivOp]string{
 	abi.OpClone:     "clone",
 	abi.OpSetns:     "setns",
 	abi.OpSeccomp:   "seccomp",
+	abi.OpExec:      event.PrivOpExec,
+	abi.OpCommit:    "commit_creds",
 }
 
 // CLONE_* values, as the kernel's uapi defines them.
@@ -630,6 +640,9 @@ func privPayload(p *abi.PrivPayload) *event.PrivPayload {
 	if present(abi.FieldNsFlags) {
 		out.NamespaceType = namespaceName(p.NsFlags)
 	}
+	if k, err := privKind(p); err == nil && k == capability.KindPrivNamespace && out.NamespaceType == "" && abi.PrivOp(p.Operation) == abi.OpCommit {
+		out.NamespaceType = namespaceName(cloneNewUser)
+	}
 	if present(abi.FieldBeforeCred) {
 		out.OldUID = int32(p.Before.UIDEffective)
 	}
@@ -655,9 +668,10 @@ const initialUserns = 0xEFFFFFFD
 // these calls to give it up, and that is not what the rules are about.
 //
 // The thread is measured against the user it runs for, which is its real user
-// ID: a set-user-ID program already has another effective one when it starts,
-// and going back to the real one is giving that up. Any other identity, and any
-// capability it did not hold, is a gain. So is a change of groups that cannot be
+// ID, and against what it holds. A set-user-ID program starts with another
+// effective and saved one, which is reported as an exec, and may go back and
+// forth between them. To become that other user for good is a gain, as is any
+// identity and any capability it did not hold. A change of groups cannot be
 // compared, because the record has only their number.
 func privEffect(p *abi.PrivPayload, ok bool) event.PrivEffect {
 	if !ok {
@@ -681,26 +695,31 @@ func privEffect(p *abi.PrivPayload, ok bool) event.PrivEffect {
 		return event.PrivUnknown
 	}
 	b, a := p.Before, p.After
+	if b.UsernsInum != a.UsernsInum {
+		return event.PrivUnknown
+	}
 	if b.UIDReal != 0 {
-		for _, id := range [][3]uint32{
-			{b.UIDReal, a.UIDReal, b.UIDReal}, {b.UIDEffective, a.UIDEffective, b.UIDReal},
-			{b.UIDSaved, a.UIDSaved, b.UIDReal}, {b.UIDFs, a.UIDFs, b.UIDReal},
-			{b.GIDReal, a.GIDReal, b.GIDReal}, {b.GIDEffective, a.GIDEffective, b.GIDReal},
-			{b.GIDSaved, a.GIDSaved, b.GIDReal}, {b.GIDFs, a.GIDFs, b.GIDReal},
+		users := []uint32{b.UIDReal, b.UIDEffective, b.UIDSaved}
+		groups := []uint32{b.GIDReal, b.GIDEffective, b.GIDSaved}
+		for _, id := range []struct {
+			was, is uint32
+			held    []uint32
+		}{
+			{b.UIDReal, a.UIDReal, users[:1]}, {b.UIDEffective, a.UIDEffective, users},
+			{b.UIDSaved, a.UIDSaved, users}, {b.UIDFs, a.UIDFs, users},
+			{b.GIDReal, a.GIDReal, groups[:1]}, {b.GIDEffective, a.GIDEffective, groups},
+			{b.GIDSaved, a.GIDSaved, groups}, {b.GIDFs, a.GIDFs, groups},
 		} {
 			// Inside a user namespace of its own a process may be any of the
 			// identities mapped into it. Root on the host is never one of them
 			// by right.
-			if id[0] != id[1] && id[1] != id[2] && (b.UsernsInum == initialUserns || id[1] == 0) {
+			if id.was != id.is && !slices.Contains(id.held, id.is) && (b.UsernsInum == initialUserns || id.is == 0) {
 				return event.PrivGained
 			}
 		}
 		if abi.PrivOp(p.Operation) == abi.OpSetgroups && a.Ngroups > 0 && b.UsernsInum == initialUserns {
 			return event.PrivUnknown
 		}
-	}
-	if b.UsernsInum != a.UsernsInum {
-		return event.PrivUnknown
 	}
 	held := b.CapPermitted
 	if (a.CapEffective|a.CapPermitted|a.CapAmbient)&^held != 0 || a.CapInheritable&^(held|b.CapInheritable) != 0 ||
@@ -1297,6 +1316,7 @@ func CapabilitiesFor(t abi.EventType) []capability.Kind {
 			capability.KindPrivCapSet,
 			capability.KindPrivNamespace,
 			capability.KindPrivSeccomp,
+			capability.KindPrivEscalate,
 		}
 	case abi.EvtPtrace:
 		return []capability.Kind{capability.KindProcessPtrace}

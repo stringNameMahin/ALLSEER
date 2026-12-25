@@ -352,14 +352,11 @@ _Static_assert(ALLSEER_NAME_BOUND <= ALLSEER_PATH_MAX && ALLSEER_DIR_MAX <= ALLS
  *   created   openat_enter, after tracked_cgroups admits the caller and
  *             never before it. An untracked caller writes nothing at all, so an
  *             untracked cgroup cannot leave state for an exit to find.
- *   updated   BPF_ANY, so a thread's next openat replaces its own previous
- *             entry. That is what makes an orphan self-healing for any thread
- *             that is still alive: the stale entry is gone the next time that
- *             thread opens anything.
  *   deleted   openat_exit, on every path that found an entry - the identity
  *             check failing, the ring buffer reservation failing, and the record
- *             being submitted alike. The exit side owns deletion and is the only
- *             side that deletes.
+ *             being submitted alike.
+ *   reported  by report_unfinished_open, when openat_exit was skipped: at the
+ *             same thread's next open, connect or exit.
  *   evicted   by the LRU, when the map is at capacity and something has to give.
  *
  * And the failure paths, each with one answer:

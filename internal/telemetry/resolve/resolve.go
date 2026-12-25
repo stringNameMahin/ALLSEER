@@ -230,5 +230,10 @@ func observeOther(e *event.Event, obs capability.Observation) (capability.Observ
 	if e.File != nil {
 		obs.Target = e.File.ResolvedPath
 	}
+	// A program that starts with more than its caller had is what a rule is
+	// about, not the caller's call.
+	if e.Privil != nil && e.Privil.Operation == event.PrivOpExec {
+		obs.Target = e.Process.Executable
+	}
 	return obs, nil
 }

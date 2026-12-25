@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -240,7 +241,11 @@ func (c *LiveCollector) Start(ctx context.Context) error {
 	return nil
 }
 
-// attachLocked attaches every enabled program and returns per-probe status.
+// attachLocked attaches every enabled family and returns per-probe status.
+//
+// A family is attached whole or not at all. The programs of one rely on each
+// other: file_open leaves an open to openat_exit whenever openat_enter ran, so
+// with only the first of that pair attached no program would report it.
 func (c *LiveCollector) attachLocked(ctx context.Context) []ProbeInfo {
 	enabled := map[string]bool{}
 	for _, n := range c.cfg.EnabledProbes {
@@ -248,16 +253,33 @@ func (c *LiveCollector) attachLocked(ctx context.Context) []ProbeInfo {
 	}
 	errs := map[string]string{}
 	attached := map[string]bool{}
-	for _, d := range AllProbes() {
-		if len(enabled) > 0 && !enabled[d.Name] && !enabled[d.Family] && !isFloor(d.Name) {
-			errs[d.Name] = "not enabled by configuration"
+	for _, f := range AllProbeFamilies() {
+		// One program of a family stands for all of it.
+		if len(enabled) > 0 && !f.Floor && !enabled[f.Name] && !slices.ContainsFunc(f.Programs, func(p string) bool { return enabled[p] }) {
+			for _, name := range f.Programs {
+				errs[name] = "not enabled by configuration"
+			}
 			continue
 		}
-		if err := c.loader.Attach(ctx, d.Name); err != nil {
-			errs[d.Name] = err.Error()
-			continue
+		for i, name := range f.Programs {
+			err := c.loader.Attach(ctx, name)
+			if err == nil {
+				attached[name] = true
+				continue
+			}
+			for _, other := range f.Programs {
+				errs[other] = "left out: " + name + ", which it needs, could not be attached"
+			}
+			errs[name] = err.Error()
+			for _, done := range f.Programs[:i] {
+				if err := c.loader.Detach(ctx, done); err != nil {
+					errs[done] += "; and it could not be detached: " + err.Error()
+					continue
+				}
+				delete(attached, done)
+			}
+			break
 		}
-		attached[d.Name] = true
 	}
 
 	if p, ok := c.loader.(interface{ Probes() []ProbeInfo }); ok {
@@ -286,8 +308,6 @@ func (c *LiveCollector) attachLocked(ctx context.Context) []ProbeInfo {
 	return out
 }
 
-func isFloor(name string) bool { return name == ProgProcExec || name == ProgProcExit }
-
 func floorAttached(probes []ProbeInfo) bool {
 	var exec, exit bool
 	for _, p := range probes {
@@ -299,6 +319,16 @@ func floorAttached(probes []ProbeInfo) bool {
 		}
 	}
 	return exec && exit
+}
+
+// SkippedRuns counts the probe runs the kernel left out because the same probe
+// was already at work on that CPU. It is for the whole computer: what a skipped
+// run would have reported, and for whom, is not known.
+func (c *LiveCollector) SkippedRuns() uint64 {
+	if l, ok := c.loader.(interface{ SkippedRuns() uint64 }); ok {
+		return l.SkippedRuns()
+	}
+	return 0
 }
 
 // Probes reports per-probe status as of Start.

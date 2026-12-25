@@ -526,6 +526,9 @@ static __always_inline __u64 allseer_submit_flags(void)
  * load, and the task_struct walks use BPF_CORE_READ explicitly. Nothing in this
  * function encodes an offset from the kernel it was compiled against.
  */
+static __always_inline void report_privileged_exec(struct task_struct *task, allseer_cgroup_id_t cgroup_id);
+static __always_inline void report_unfinished_open(struct task_struct *task);
+
 SEC("tracepoint/sched/sched_process_exec")
 int proc_exec(struct trace_event_raw_sched_process_exec *ctx)
 {
@@ -658,6 +661,8 @@ int proc_exec(struct trace_event_raw_sched_process_exec *ctx)
 		e->payload.exec.flags |= ALLSEER_PATH_TRUNCATED;
 
 	bpf_ringbuf_submit(e, allseer_submit_flags());
+	/* After the exec record, which is what says whose rights these are. */
+	report_privileged_exec(task, cgroup_id);
 	return 0;
 }
 
@@ -751,6 +756,9 @@ int proc_exit(struct trace_event_raw_sched_process_exit *ctx)
 	cgroup_id = bpf_get_current_cgroup_id();
 	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
 		return 0;
+
+	/* Before the test below, because it is this thread's own open. */
+	report_unfinished_open((struct task_struct *)bpf_get_current_task());
 
 	/* One record per process. See the comment above the function: every thread
 	 * reaches this tracepoint and only the group leader carries the identity
@@ -1085,6 +1093,9 @@ int BPF_PROG(openat_enter, int dfd, const char *filename, struct open_how *how)
 	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
 		return 0;
 
+	task = (struct task_struct *)bpf_get_current_task();
+	report_unfinished_open(task);
+
 	/* openat2 with RESOLVE_IN_ROOT resolves the name with dfd as the root, so
 	 * "/etc/shadow" can name a file nowhere near /etc/shadow, and a user-space
 	 * resolver joining it to the host root would name the wrong file. No entry
@@ -1113,7 +1124,6 @@ int BPF_PROG(openat_enter, int dfd, const char *filename, struct open_how *how)
 
 	pid_tgid = bpf_get_current_pid_tgid();
 	uid_gid = bpf_get_current_uid_gid();
-	task = (struct task_struct *)bpf_get_current_task();
 
 	/* The identity stamp, and the one field here that is not part of the
 	 * record. This is the *calling thread's* start_boottime, which is what
@@ -1184,11 +1194,7 @@ int BPF_PROG(openat_enter, int dfd, const char *filename, struct open_how *how)
 	if (n > 1 && s->path[0] != '/')
 		s->path_flags |= capture_base_dir(task, s->dirfd, s->dir);
 
-	/* BPF_ANY, so this thread's previous entry — if it has one, which means an
-	 * exit it never reached — is replaced rather than kept. That is what makes
-	 * an orphaned entry self-healing for a thread that is still alive.
-	 *
-	 * The return is not checked because there is nothing to do with it. An LRU
+	/* The return is not checked because there is nothing to do with it. An LRU
 	 * hash does not fail for want of room; a failure here is ENOMEM, and the
 	 * consequence is that the exit finds nothing and emits nothing, which is
 	 * already the documented behaviour of a missing entry. Nothing is reserved
@@ -1235,6 +1241,55 @@ static __always_inline void reread_path(struct task_struct *task, struct allseer
 		s->path_flags |= ALLSEER_PATH_TRUNCATED;
 	if (n > 1 && s->path[0] != '/')
 		s->path_flags |= capture_base_dir(task, s->dirfd, s->dir);
+}
+
+/* fill_open writes what the entry side learned about an open into a record. The
+ * payload must have been cleared. */
+static __always_inline void fill_open(struct allseer_event *e, struct allseer_open_scratch *s)
+{
+	e->timestamp = s->timestamp;
+	e->type = ALLSEER_EVT_FILE_OPEN;
+	e->version = ALLSEER_ABI_VERSION;
+	e->proc = s->proc;
+	e->payload.file.flags = s->flags;
+	e->payload.file.mode = s->mode;
+	bpf_probe_read_kernel(&e->payload.file.path, sizeof(e->payload.file.path), s->path);
+	e->payload.file.dirfd = s->dirfd;
+	e->payload.file.path_flags = s->path_flags;
+	bpf_probe_read_kernel(&e->payload.file.dir, sizeof(e->payload.file.dir), s->dir);
+}
+
+/* report_unfinished_open reports the open this thread made last if openat_exit
+ * never ran for it. The kernel skips an fentry or fexit program while a thread
+ * that was put aside in the middle of the same program holds the CPU, and tells
+ * nobody but the program's recursion_misses count. By then file_open has left
+ * the open to the pair, so without this it would be in no record at all.
+ *
+ * A thread makes one open at a time, so an entry found at its next open, at a
+ * connect or at its exit is one of these. How the open ended is not known. The
+ * name is not read again, because the memory may hold something else by now. */
+static __always_inline void report_unfinished_open(struct task_struct *task)
+{
+	allseer_syscall_key_t key = bpf_get_current_pid_tgid();
+	struct allseer_open_scratch *s;
+	struct allseer_event *e;
+
+	s = bpf_map_lookup_elem(&openat_scratch, &key);
+	if (!s)
+		return;
+	if (BPF_CORE_READ(task, start_boottime) == s->task_start_time) {
+		e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+		if (e) {
+			ALLSEER_CLEAR_PAYLOAD(e);
+			fill_open(e, s);
+			e->ret = 0;
+			e->flags = ALLSEER_EVT_F_OUTCOME_UNKNOWN;
+			bpf_ringbuf_submit(e, allseer_submit_flags());
+		} else {
+			count_ringbuf_drop(s->proc.cgroup_id);
+		}
+	}
+	bpf_map_delete_elem(&openat_scratch, &key);
 }
 
 SEC("fexit/do_sys_openat2")
@@ -1287,8 +1342,18 @@ int BPF_PROG(openat_exit, int dfd, const char *filename, struct open_how *how, l
 		return 0;
 	}
 
-	e->timestamp = s->timestamp;
-	e->type = ALLSEER_EVT_FILE_OPEN;
+	/* Reserved space is not zeroed; it is whatever the ring held before. The
+	 * union is cleared once rather than field by field, because the file
+	 * payload is smaller than the union and an unwritten tail is the previous
+	 * record's argv or peer address handed to a decoder. */
+	ALLSEER_CLEAR_PAYLOAD(e);
+
+	/* Identity as it was when the call was made, copied rather than re-read.
+	 * Re-reading it here would mostly agree, since it is the same task, and
+	 * "mostly" is the problem: a reparented process's ppid changes underneath a
+	 * blocking open, and the record would then describe an ancestry the process
+	 * did not have when it acted. */
+	fill_open(e, s);
 
 	/* The one field this side owns. do_sys_openat2 returns a long, and every
 	 * value an open produces - a file descriptor or a negative errno - fits an
@@ -1299,33 +1364,13 @@ int BPF_PROG(openat_exit, int dfd, const char *filename, struct open_how *how, l
 	 * rendered as an errno name. A failed open is a governance signal, not an
 	 * absence of one. */
 	e->ret = (__s32)ret;
-	e->version = ALLSEER_ABI_VERSION;
 	e->flags = 0;
-
-	/* Identity as it was when the call was made, copied rather than re-read.
-	 * Re-reading it here would mostly agree — it is the same task — and
-	 * "mostly" is the problem: a reparented process's ppid changes underneath a
-	 * blocking open, and the record would then describe an ancestry the process
-	 * did not have when it acted. */
-	e->proc = s->proc;
-
-	/* Reserved space is not zeroed; it is whatever the ring held before. The
-	 * union is cleared once rather than field by field, because the file
-	 * payload is smaller than the union and an unwritten tail is the previous
-	 * record's argv or peer address handed to a decoder. */
-	ALLSEER_CLEAR_PAYLOAD(e);
 
 	/* ABI v3: on success the returned descriptor names the opened file, so its
 	 * inode and device are read from the fd table. On failure no file was
 	 * opened and both stay zero. bytes stays zero: an open transfers nothing. */
 	if (e->ret >= 0)
 		capture_fd_identity(task, e->ret, &e->payload.file);
-	e->payload.file.flags = s->flags;
-	e->payload.file.mode = s->mode;
-	bpf_probe_read_kernel(&e->payload.file.path, sizeof(e->payload.file.path), s->path);
-	e->payload.file.dirfd = s->dirfd;
-	e->payload.file.path_flags = s->path_flags;
-	bpf_probe_read_kernel(&e->payload.file.dir, sizeof(e->payload.file.dir), s->dir);
 
 	/* Deleted before the submit, and unconditionally. Once the bytes are in the
 	 * reserved record the entry has nothing left to contribute, and this
@@ -1781,6 +1826,8 @@ int connect_enter(struct trace_event_raw_sys_enter *ctx)
 	cgroup_id = bpf_get_current_cgroup_id();
 	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
 		return 0;
+
+	report_unfinished_open((struct task_struct *)bpf_get_current_task());
 
 	/* Zeroed in full: the verifier requires every byte of stack copied into a
 	 * map to have been written, and capture_peer_address relies on the zero
@@ -2415,6 +2462,8 @@ int BPF_PROG(ptrace_access, struct task_struct *child, unsigned int mode)
 #define ALLSEER_CLONE_NEWNS  0x00020000
 
 static __always_inline __u32 capture_priv_state(struct task_struct *task, struct allseer_priv_state *st);
+static __always_inline __u32 capture_creds(struct task_struct *task, const struct cred *cred,
+					   struct allseer_priv_state *st);
 
 /* mount_ns: fentry on copy_mnt_ns, which gives a process mounts of its own.
  *
@@ -2691,7 +2740,12 @@ struct cred___legacy {
 static __always_inline __u32 capture_priv_state(struct task_struct *task,
 						struct allseer_priv_state *st)
 {
-	const struct cred *cred;
+	return capture_creds(task, BPF_CORE_READ(task, cred), st);
+}
+
+static __always_inline __u32 capture_creds(struct task_struct *task, const struct cred *cred,
+					   struct allseer_priv_state *st)
+{
 	struct user_namespace *user_ns;
 	struct group_info *group_info;
 	__u32 present = 0;
@@ -2702,7 +2756,6 @@ static __always_inline __u32 capture_priv_state(struct task_struct *task,
 	st->seccomp_mode = (__u32)BPF_CORE_READ(task, seccomp.mode);
 	present |= ALLSEER_PRIV_FIELD_BEFORE_SECCOMP;
 
-	cred = BPF_CORE_READ(task, cred);
 	if (!cred)
 		return present;
 
@@ -3028,6 +3081,146 @@ ALLSEER_PRIV_PAIR(setns, ALLSEER_PRIV_OP_SETNS, 1)
  * is a second filter added to a task already at mode 2, which the ABI decided
  * not to carry a filter count for. */
 ALLSEER_PRIV_PAIR(seccomp, ALLSEER_PRIV_OP_SECCOMP, -1)
+
+/* --- Privileges gained without one of those calls ------------------------------
+ *
+ * The pairs above name the call, and see only the calls they are attached to.
+ * The kernel does not run syscall tracepoints for a 32-bit system call, which
+ * any 64-bit program can make, and a program whose file is set-user-ID gets its
+ * rights from execve. Every change to a process's credentials goes through
+ * commit_creds, so that is where the rest is caught. An exec is taken one hook
+ * earlier, because there it is known to be one. */
+
+/* differs says whether a field of two credentials has another value. */
+#define ALLSEER_CRED_DIFFERS(old, new, field)	(BPF_CORE_READ(old, field) != BPF_CORE_READ(new, field))
+
+/* gains says whether new credentials may hold something the old ones do not. An
+ * identity that only changed counts: user space, which has both sets, decides
+ * whether the process held it already. */
+static __always_inline int gains(const struct cred *old, const struct cred *new)
+{
+	__u64 held, had, has;
+
+	if (!old || !new)
+		return 0;
+	if (ALLSEER_CRED_DIFFERS(old, new, uid.val) || ALLSEER_CRED_DIFFERS(old, new, euid.val) ||
+	    ALLSEER_CRED_DIFFERS(old, new, suid.val) || ALLSEER_CRED_DIFFERS(old, new, fsuid.val) ||
+	    ALLSEER_CRED_DIFFERS(old, new, gid.val) || ALLSEER_CRED_DIFFERS(old, new, egid.val) ||
+	    ALLSEER_CRED_DIFFERS(old, new, sgid.val) || ALLSEER_CRED_DIFFERS(old, new, fsgid.val) ||
+	    ALLSEER_CRED_DIFFERS(old, new, user_ns) || ALLSEER_CRED_DIFFERS(old, new, group_info))
+		return 1;
+
+	ALLSEER_READ_CAP_SET(held, old, cap_permitted);
+	ALLSEER_READ_CAP_SET(has, new, cap_permitted);
+	if (has & ~held)
+		return 1;
+	ALLSEER_READ_CAP_SET(has, new, cap_effective);
+	if (has & ~held)
+		return 1;
+	ALLSEER_READ_CAP_SET(has, new, cap_ambient);
+	if (has & ~held)
+		return 1;
+	ALLSEER_READ_CAP_SET(had, old, cap_inheritable);
+	ALLSEER_READ_CAP_SET(has, new, cap_inheritable);
+	if (has & ~(held | had))
+		return 1;
+	ALLSEER_READ_CAP_SET(had, old, cap_bset);
+	ALLSEER_READ_CAP_SET(has, new, cap_bset);
+	return (has & ~had) != 0;
+}
+
+/* exec_creds: fentry on security_bprm_committing_creds, which the kernel calls
+ * just before an exec takes its new credentials into use. The old ones are kept
+ * for proc_exec, which reports the change after the exec it belongs to. An exec
+ * that gains nothing, which is nearly all of them, leaves no entry. */
+SEC("fentry/security_bprm_committing_creds")
+int BPF_PROG(exec_creds, struct linux_binprm *bprm)
+{
+	struct allseer_priv_scratch s;
+	allseer_cgroup_id_t cgroup_id;
+	allseer_syscall_key_t key;
+	struct task_struct *task;
+
+	cgroup_id = bpf_get_current_cgroup_id();
+	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
+		return 0;
+	task = (struct task_struct *)bpf_get_current_task();
+	if (!gains(BPF_CORE_READ(task, cred), BPF_CORE_READ(bprm, cred)))
+		return 0;
+
+	__builtin_memset(&s, 0, sizeof(s));
+	s.task_start_time = BPF_CORE_READ(task, start_boottime);
+	s.operation = ALLSEER_PRIV_OP_EXEC;
+	s.fields_present = capture_priv_state(task, &s.before);
+	key = bpf_get_current_pid_tgid();
+	bpf_map_update_elem(&priv_scratch, &key, &s, BPF_ANY);
+	return 0;
+}
+
+static __always_inline void report_privileged_exec(struct task_struct *task, allseer_cgroup_id_t cgroup_id)
+{
+	allseer_syscall_key_t key = bpf_get_current_pid_tgid();
+	struct allseer_priv_scratch *s;
+	struct allseer_event *e;
+
+	s = bpf_map_lookup_elem(&priv_scratch, &key);
+	if (!s || s->operation != ALLSEER_PRIV_OP_EXEC)
+		return;
+	if (BPF_CORE_READ(task, start_boottime) == s->task_start_time) {
+		e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+		if (e) {
+			begin_record(e, ALLSEER_EVT_PRIV_CHANGE, cgroup_id);
+			e->flags = 0;
+			ALLSEER_CLEAR_PAYLOAD(e);
+			e->payload.priv.operation = ALLSEER_PRIV_OP_EXEC;
+			e->payload.priv.before = s->before;
+			e->payload.priv.fields_present = s->fields_present |
+				capture_priv_state(task, &e->payload.priv.after) << ALLSEER_PRIV_AFTER_SHIFT;
+			bpf_ringbuf_submit(e, allseer_submit_flags());
+		} else {
+			count_ringbuf_drop(cgroup_id);
+		}
+	}
+	bpf_map_delete_elem(&priv_scratch, &key);
+}
+
+/* cred_commit: fentry on commit_creds. A scratch entry of this thread means one
+ * of the calls above, or an exec, is under way and will be reported by its own
+ * program. commit_creds does not fail, so the record says what happened. */
+SEC("fentry/commit_creds")
+int BPF_PROG(cred_commit, struct cred *new)
+{
+	struct allseer_priv_scratch *s;
+	allseer_cgroup_id_t cgroup_id;
+	allseer_syscall_key_t key;
+	struct task_struct *task;
+	struct allseer_event *e;
+
+	cgroup_id = bpf_get_current_cgroup_id();
+	if (!bpf_map_lookup_elem(&tracked_cgroups, &cgroup_id))
+		return 0;
+	task = (struct task_struct *)bpf_get_current_task();
+	if (!gains(BPF_CORE_READ(task, cred), new))
+		return 0;
+	key = bpf_get_current_pid_tgid();
+	s = bpf_map_lookup_elem(&priv_scratch, &key);
+	if (s && s->task_start_time == BPF_CORE_READ(task, start_boottime))
+		return 0;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		count_ringbuf_drop(cgroup_id);
+		return 0;
+	}
+	begin_record(e, ALLSEER_EVT_PRIV_CHANGE, cgroup_id);
+	e->flags = 0;
+	ALLSEER_CLEAR_PAYLOAD(e);
+	e->payload.priv.operation = ALLSEER_PRIV_OP_COMMIT;
+	e->payload.priv.fields_present = capture_priv_state(task, &e->payload.priv.before) |
+		capture_creds(task, new, &e->payload.priv.after) << ALLSEER_PRIV_AFTER_SHIFT;
+	bpf_ringbuf_submit(e, allseer_submit_flags());
+	return 0;
+}
 
 /* --- BTF anchor -------------------------------------------------------------
  *

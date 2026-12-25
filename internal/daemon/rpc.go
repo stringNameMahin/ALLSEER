@@ -839,6 +839,7 @@ func (d *Daemon) status() *ipc.StatusResponse {
 		DroppedEvents:     cs.DroppedEvents,
 		Coverage:          cov,
 		Collector:         cs,
+		SkippedRuns:       d.tel.SkippedRuns(),
 		RefusedRequests:   d.refusalCount(),
 		AuditErrors:       d.auditErrors(),
 		Leftovers:         d.leftoverCount(),

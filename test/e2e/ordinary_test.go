@@ -48,8 +48,9 @@ python3 -c "
 import threading, os
 t = threading.Thread(target=lambda: open('/proc/self/task/%d/comm' % threading.get_native_id(), 'w').write('worker'))
 t.start(); t.join()"`},
-	"tools that give up privileges": {[]string{"ping", "file", "setpriv"}, `
+	"tools that give up privileges": {[]string{"ping", "file", "setpriv", "mount"}, `
 ping -c1 -W1 127.0.0.1 | grep -q '1 received'
+mount | grep -q ' on /proc '
 file /usr/bin/bash | grep -q ELF
 setpriv --no-new-privs --inh-caps=-all true
 setpriv --reuid 0 true && exit 1 || true`},
@@ -167,6 +168,69 @@ func TestAPrivateViewOfTheFilesStopsTheAgent(t *testing.T) {
 	}
 	if len(stops) == 0 || stops[0] != "private-filesystem-view" {
 		t.Errorf("stopped by %q, want private-filesystem-view first\n%s", stops, d.explain())
+	}
+}
+
+// With more rights than its user, a program can do what no approval covers. sudo
+// ends the session and an unknown one is asked about, whether or not it calls
+// anything afterwards. A 32-bit call hides from the syscall tracepoints only.
+func TestGainingPrivilegesStopsTheAgent(t *testing.T) {
+	need(t)
+	dir, err := os.MkdirTemp("/var/tmp", "allseer-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	const old = `#include <sched.h>
+int main(void) { long r; __asm__ volatile("int $0x80" : "=a"(r) : "a"(310), "b"(CLONE_NEWUSER) : "r8", "r9", "r10", "r11", "memory"); return r != 0; }`
+	sudo, _ := exec.LookPath("sudo")
+	program, call, source := filepath.Join(dir, "program"), filepath.Join(dir, "call"), filepath.Join(dir, "call.c")
+	b, err := os.ReadFile("/usr/bin/true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{os.Chmod(dir, 0o755), os.WriteFile(program, b, 0o755), os.Chmod(program, 0o755|os.ModeSetuid),
+		os.WriteFile(source, []byte("#define _GNU_SOURCE\n"+old), 0o644)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("cc", "-o", call, source).CombinedOutput(); err != nil {
+		t.Logf("cc: %v: %s", err, out)
+		call = ""
+	}
+
+	d := startDaemonWithConfig(t, "enforce", "daemon:\n  max_sessions_per_user: 16\n")
+	for name, tc := range map[string]struct {
+		run, kind, rule string
+		action          ece.Action
+	}{
+		"sudo":                        {sudo, "priv.escalate on", "becoming-another-user", ece.ActionBlock},
+		"a program that runs as root": {program, `priv.escalate on "` + program, "privileged-program", ece.ActionRequestApproval},
+		"a 32-bit call":               {call, "priv.namespace on", "private-filesystem-view", ece.ActionRequestApproval},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.run == "" {
+				t.Skip("not possible here")
+			}
+			t.Parallel()
+			ws := workspace(t)
+			marker := filepath.Join(ws, "survived")
+			r := shim(t, d.socket, ws, "", script(t, tc.run+" </dev/null\nsleep 5\necho x > "+marker))
+			sid := r.sessionID(t)
+			if code := r.wait(t, 30*time.Second); code != 137 || exists(marker) {
+				t.Errorf("exit %d, carried on %v, want it stopped\n%s", code, exists(marker), r.stderr.String())
+			}
+			for _, dec := range d.decisions(t, sid) {
+				if dec.Enforced {
+					if !strings.HasPrefix(target(dec), tc.kind) || dec.Action != tc.action || dec.MatchedRule != tc.rule {
+						t.Errorf("first stopped for %s, %s by %s, want %s, %s by %s", target(dec), dec.Action, dec.MatchedRule, tc.kind, tc.action, tc.rule)
+					}
+					return
+				}
+			}
+			t.Errorf("nothing stopped it\n%s", d.explain())
+		})
 	}
 }
 

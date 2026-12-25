@@ -93,10 +93,14 @@ var did = map[capability.Kind]string{
 
 // didAlone is for operations that act on nothing with a name.
 var didAlone = map[capability.Kind]string{
+	capability.KindPrivEscalate:  "gained rights you do not have",
 	capability.KindPrivSetuid:    "changed which user it is",
 	capability.KindPrivCapSet:    "changed its privileges",
 	capability.KindPrivNamespace: "started a sandbox or container, in which files can have other names than outside",
 }
+
+// nameless is a target the validator had no name for, as it quotes it.
+const nameless = `""`
 
 var because = map[decision.Verdict]string{
 	decision.VerdictOutsideEnvelope:     "The approved envelope does not cover it",
@@ -132,12 +136,16 @@ func summarize(d decision.Decision) string {
 		if verb == "" {
 			verb = "used " + string(kind) + " on"
 		}
-		if target == `""` {
-			target = "something that could not be named"
+		thing := target
+		if target == nameless {
+			thing = "something that could not be named"
 		}
-		what = verb + " " + target
+		what = verb + " " + thing
 		if alone := didAlone[kind]; alone != "" {
 			what = alone
+		}
+		if kind == capability.KindPrivEscalate && target != nameless {
+			what = "started " + target + ", which runs with more rights than you have"
 		}
 	}
 	return fmt.Sprintf("%s %s. %s (rule %s, risk %.0f, %s).",
@@ -159,6 +167,8 @@ func aftermath(d decision.Decision) string {
 		return "It had already happened: if the file holds a credential, consider replacing it."
 	case capability.KindPrivNamespace:
 		return "It had already happened: files used inside it may be recorded under names that hide what they are."
+	case capability.KindPrivEscalate, capability.KindPrivSetuid, capability.KindPrivCapSet:
+		return "It had already happened: something may have been done with those rights."
 	case capability.KindProcessPtrace:
 		return "It had already happened: that program may no longer be running only its own code, so close and restart it."
 	case capability.KindNetConnect, capability.KindIPCUnixSock:

@@ -104,6 +104,7 @@ func TestValidateRefusesValuesTheDaemonCannotUse(t *testing.T) {
 	for field, set := range map[string]func(*Config){
 		"telemetry.ring_buffer_size":   func(c *Config) { c.Telemetry.RingBufferSize = 1 << 32 },
 		"telemetry.event_channel_size": func(c *Config) { c.Telemetry.EventChannelSize = 0 },
+		"telemetry.enabled_probes":     func(c *Config) { c.Telemetry.EnabledProbes = []string{"openat", "conect"} },
 		"envelope.max_grants":          func(c *Config) { c.Envelope.MaxGrants = 0 },
 		"audit.format":                 func(c *Config) { c.Audit.Format = "cbor" },
 	} {

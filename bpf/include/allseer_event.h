@@ -95,14 +95,12 @@ enum allseer_event_type {
  * escalation here — see the note on capability scope in struct
  * allseer_priv_state.
  *
- * Four mechanisms are knowingly absent, and each is absent for a reason that
+ * Three mechanisms are knowingly absent, and each is absent for a reason that
  * outlives this version:
  *
  *   setfsuid, setfsgid  no capability in pkg/capability/table.go names them.
- *                       Their effect is still reported: uid_fs and gid_fs are in
- *                       both snapshots, so an fsuid moved as a side effect of a
- *                       setuid arrives in the record. Only the dedicated syscall
- *                       is unhooked.
+ *                       What they give a process that it did not have is
+ *                       reported as ALLSEER_PRIV_OP_COMMIT.
  *   prctl               the hottest candidate on a Linux host — PR_SET_NAME
  *                       fires on every thread that names itself — so it needs an
  *                       argument filter to be affordable. Its privilege-relevant
@@ -115,16 +113,9 @@ enum allseer_event_type {
  *                       change to report. pkg/capability lists them under
  *                       priv.namespace, which is an imprecision in that table
  *                       rather than a requirement on this one.
- *   exec-triggered      a setuid binary, or a file carrying capabilities,
- *                       changes credentials inside execve. sched_process_exec
- *                       fires after those credentials are committed and there is
- *                       no earlier hook in this design to have captured a
- *                       `before` from, so the transition is invisible to a
- *                       syscall enter/exit pair. This is a permanent blind spot
- *                       of the hook family rather than a gap to be filled by a
- *                       later enumerator: closing it needs an LSM hook or a
- *                       kprobe on the credential commit path, which is a
- *                       separate decision from this one. */
+ *
+ * The last two operations are not syscalls. They are reported only when the
+ * process ends up with something it did not have, so no record means no gain. */
 enum allseer_priv_op {
     ALLSEER_PRIV_OP_UNKNOWN   = 0,
     ALLSEER_PRIV_OP_SETUID    = 1,
@@ -141,6 +132,13 @@ enum allseer_priv_op {
     /* clone or clone3 giving the new process a mount namespace of its own. Only
      * `before` is filled: the change is to a process that does not exist yet. */
     ALLSEER_PRIV_OP_CLONE     = 12,
+    /* A program whose file gives it more than its caller had: set-user-ID,
+     * set-group-ID or file capabilities. Follows the exec record. */
+    ALLSEER_PRIV_OP_EXEC      = 13,
+    /* New credentials taken into use outside an exec and outside every syscall
+     * above: a 32-bit system call, prctl, setfsuid, or kernel code made to run
+     * by an exploit. */
+    ALLSEER_PRIV_OP_COMMIT    = 14,
 };
 
 /* Which groups of struct allseer_priv_payload hold values a probe observed,

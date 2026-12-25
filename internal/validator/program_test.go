@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,44 @@ func TestPrivilegeCallsAreJudgedByWhatTheyGain(t *testing.T) {
 		res := validate(t, tc.env, call(tc.effect), nil)
 		if res.Verdict != tc.verdict || (tc.violation == "") != (len(res.Violations) == 0) || tc.violation != "" && !hasViolation(res, tc.violation) {
 			t.Errorf("%s: %s with %+v, want %s and %q", tc.name, res.Verdict, res.Violations, tc.verdict, tc.violation)
+		}
+	}
+}
+
+// A program that gets more from its file than its user has is told apart from
+// every other gain, by name, and a grant or an expired approval changes neither.
+func TestAProgramThatRunsWithMoreThanItsUserIsNamed(t *testing.T) {
+	start := func(operation string, effect event.PrivEffect) *event.Event {
+		return &event.Event{Capability: capability.KindPrivEscalate, Domain: capability.DomainPrivilege,
+			Privil:  &event.PrivPayload{Operation: operation, Effect: effect},
+			Process: event.Process{Executable: "/usr/bin/newgrp"}}
+	}
+	grant := []capability.Grant{{Kind: capability.KindPrivEscalate, Domain: capability.DomainPrivilege}}
+	expired := envelope(nil, nil)
+	expired.ExpiresAt = time.Unix(1, 0)
+	for _, tc := range []struct {
+		name    string
+		env     *ece.Envelope
+		ev      *event.Event
+		verdict decision.Verdict
+		want    []ViolationType
+	}{
+		{"started", envelope(nil, nil), start(event.PrivOpExec, event.PrivGained), decision.VerdictOutsideEnvelope, []ViolationType{ViolationPrivilegedProgram}},
+		{"started later", expired, start(event.PrivOpExec, event.PrivGained), decision.VerdictOutsideEnvelope, []ViolationType{ViolationEnvelopeExpired, ViolationPrivilegedProgram}},
+		{"granted", envelope(grant, nil), start(event.PrivOpExec, event.PrivGained), decision.VerdictWithinEnvelope, nil},
+		{"with nothing extra", envelope(nil, nil), start(event.PrivOpExec, event.PrivNoGain), decision.VerdictWithinEnvelope, nil},
+		{"gained otherwise", envelope(nil, nil), start("commit_creds", event.PrivGained), decision.VerdictOutsideEnvelope, []ViolationType{ViolationUngrantedCapability}},
+	} {
+		res := validate(t, tc.env, tc.ev, nil)
+		var got []ViolationType
+		for _, v := range res.Violations {
+			got = append(got, v.Type)
+			if v.Type == ViolationPrivilegedProgram && v.Observed != "/usr/bin/newgrp" {
+				t.Errorf("%s: observed %q", tc.name, v.Observed)
+			}
+		}
+		if res.Verdict != tc.verdict || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %s with %q, want %s with %q", tc.name, res.Verdict, got, tc.verdict, tc.want)
 		}
 	}
 }

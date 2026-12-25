@@ -28,6 +28,7 @@ func TestStatusExitCodes(t *testing.T) {
 		{"probes missing", func(s *ipc.StatusResponse) { s.Coverage.Degraded = true }, exitReduced, "working with probes missing"},
 		{"audit errors", func(s *ipc.StatusResponse) { s.AuditErrors = 1 }, exitReduced, "WRITE FAILURES"},
 		{"weak rules", func(s *ipc.StatusResponse) { s.WeakenedSafeguards = []string{"x"} }, exitReduced, "REDUCED"},
+		{"skipped probe runs", func(s *ipc.StatusResponse) { s.SkippedRuns = 38 }, 0, "38 probe runs"},
 		{"rules about nothing", func(s *ipc.StatusResponse) { s.UnwatchedRules = []string{"raw-socket"} }, 0, "raw-socket"},
 	} {
 		st := healthy()

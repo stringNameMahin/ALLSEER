@@ -39,6 +39,8 @@ type health struct {
 	failed   int
 	// dropped is the loss count when the check started.
 	dropped uint64
+	// skipped is how many skipped probe runs the log has been told of.
+	skipped uint64
 }
 
 // loopLag is how long ago the dispatch loop last took a turn, and zero before
@@ -68,6 +70,11 @@ func (d *Daemon) checkHealth(ctx context.Context) error {
 		}
 		h.check, h.deadline = c, now.Add(d.healthTimeout)
 		h.dropped = d.tel.CollectorStats().DroppedEvents
+		if n := d.tel.SkippedRuns(); n > h.skipped {
+			d.log.Warn("the kernel skipped probe runs; an operation of some program on this computer may have gone unrecorded",
+				"since_last", n-h.skipped, "total", n)
+			h.skipped = n
+		}
 		h.launched = make(chan error, 1)
 		// Starting a process and moving it takes long enough to hold up the
 		// events of every session.

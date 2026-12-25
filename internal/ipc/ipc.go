@@ -296,6 +296,11 @@ type StatusResponse struct {
 	// Collector is the live collector's loss and attribution accounting.
 	Collector telemetry.CollectorStats `json:"collector"`
 
+	// SkippedRuns counts probe runs the kernel left out because the same probe
+	// was at work on that CPU, for every process on the computer. What such a
+	// run would have reported is mostly recovered or was of no session.
+	SkippedRuns uint64 `json:"skipped_runs"`
+
 	// Dispatch is the routing accounting, including events no session owned.
 	Dispatch session.DispatchStats `json:"dispatch"`
 

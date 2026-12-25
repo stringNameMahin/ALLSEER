@@ -238,7 +238,7 @@ var descriptors = []Descriptor{
 		Domain:           DomainPrivilege,
 		Summary:          "Gain privileges, by any mechanism.",
 		BaselineSeverity: SeverityCritical,
-		Syscalls:         []string{"setuid", "setreuid", "setresuid", "capset"},
+		Syscalls:         []string{"setuid", "setreuid", "setresuid", "capset", "execve", "execveat"},
 	},
 	{
 		// setgroups belongs here on the summary's own terms: supplementary

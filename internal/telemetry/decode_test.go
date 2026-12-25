@@ -1273,6 +1273,8 @@ func TestDecodeMapsEveryPrivilegeOperation(t *testing.T) {
 		abi.OpSetns:     {kind: capability.KindPrivNamespace, name: "setns"},
 		abi.OpSeccomp:   {kind: capability.KindPrivSeccomp, name: "seccomp"},
 		abi.OpClone:     {kind: capability.KindPrivNamespace, name: "clone"},
+		abi.OpExec:      {kind: capability.KindPrivEscalate, name: "execve"},
+		abi.OpCommit:    {kind: capability.KindPrivEscalate, name: "commit_creds"},
 	}
 
 	all := abi.AllPrivOps()
@@ -1320,31 +1322,30 @@ func TestDecodeMapsEveryPrivilegeOperation(t *testing.T) {
 	}
 }
 
-// priv.escalate is never produced by the decoder, on any operation.
-//
-// The catalog grades it and configs/rules.default.yaml blocks it terminally,
-// but no syscall implies it: it is a comparison of the record's two snapshots,
-// which is a judgment that belongs downstream where the user-namespace scope of
-// a capability set can be taken into account. A decoder that emitted it would
-// be deciding the action.
-func TestDecodeNeverProducesPrivEscalate(t *testing.T) {
+// Only the two operations that are no syscall say a privilege was gained. A
+// call that sets one names itself, and its effect says whether it gave anything.
+func TestOnlyGainsDecodeToPrivEscalate(t *testing.T) {
 	for _, op := range abi.AllPrivOps() {
 		if op == abi.OpUnknown {
 			continue
 		}
-		e, err := NewDecoder().Decode(newPrivRecord(op))
-		if err != nil {
-			t.Fatalf("%s: %v", op, err)
-		}
-		if e.Capability == capability.KindPrivEscalate {
-			t.Errorf("%s decoded to %q; escalation is a downstream classification",
-				op, capability.KindPrivEscalate)
+		want := op == abi.OpExec || op == abi.OpCommit
+		if e := decode(t, newPrivRecord(op)); (e.Capability == capability.KindPrivEscalate) != want {
+			t.Errorf("%s decoded to %q", op, e.Capability)
 		}
 	}
-	for _, k := range CapabilitiesFor(abi.EvtPrivChange) {
-		if k == capability.KindPrivEscalate {
-			t.Error("CapabilitiesFor reports priv.escalate as observable, but no record decodes to it")
-		}
+	// In a user namespace of its own a process holds every capability, and none
+	// outside. That is the namespace's rule to judge.
+	raw := newPrivRecord(abi.OpCommit)
+	privFields(raw, abi.FieldBeforeCred, abi.FieldAfterCred, abi.FieldBeforeUserns, abi.FieldAfterUserns)
+	put32(raw, privBefore(abi.OffsetPrivStateUsernsInum), initialUserns)
+	put32(raw, privAfter(abi.OffsetPrivStateUsernsInum), 0xF0000001)
+	if e := decode(t, raw); e.Capability != capability.KindPrivNamespace || e.Privil.Effect != event.PrivUnknown || e.Privil.NamespaceType != "user" {
+		t.Errorf("a new user namespace decoded to %q with %+v", e.Capability, e.Privil)
+	}
+	put32(raw, privAfter(abi.OffsetPrivStateUsernsInum), initialUserns)
+	if e := decode(t, raw); e.Capability != capability.KindPrivEscalate {
+		t.Errorf("the same user namespace decoded to %q", e.Capability)
 	}
 }
 
@@ -1354,7 +1355,7 @@ func TestDecodeNeverProducesPrivEscalate(t *testing.T) {
 // and the operation selects the capability, which selects the action, so there
 // is no safe default to fall back to.
 func TestDecodeRefusesUnknownPrivilegeOperation(t *testing.T) {
-	for _, op := range []uint32{13, 99, 0xFFFFFFFF} {
+	for _, op := range []uint32{15, 99, 0xFFFFFFFF} {
 		raw := newPrivRecord(abi.PrivOp(op))
 		e, err := NewDecoder().Decode(raw)
 		if !errors.Is(err, ErrUnknownPrivOp) {
@@ -1478,7 +1479,12 @@ func TestPrivilegeCallsSayWhetherTheyGained(t *testing.T) {
 		{"a wider bounding set", abi.OpCapset, user(st{}), user(st{CapBounding: netRaw}), true, event.PrivGained},
 		{"setuid to itself", abi.OpSetuid, user(st{}), user(st{}), true, event.PrivNoGain},
 		{"a set-user-ID program steps down", abi.OpSetreuid, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDEffective, s.UIDFs = 1000, 1000 }), true, event.PrivNoGain},
-		{"and back up", abi.OpSetreuid, with(setUserID(st{}), func(s *st) { s.UIDEffective, s.UIDFs = 1000, 1000 }), setUserID(st{}), true, event.PrivGained},
+		{"and back up", abi.OpSetreuid, with(setUserID(st{}), func(s *st) { s.UIDEffective, s.UIDFs = 1000, 1000 }), setUserID(st{}), true, event.PrivNoGain},
+		{"its files as the user", abi.OpCommit, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDFs = 1000 }), true, event.PrivNoGain},
+		{"a set-user-ID program starts", abi.OpExec, user(st{}), setUserID(st{CapPermitted: sysAdmin}), true, event.PrivGained},
+		{"a set-group-ID program starts", abi.OpExec, user(st{}), with(user(st{}), func(s *st) { s.GIDEffective, s.GIDSaved, s.GIDFs = 42, 42, 42 }), true, event.PrivGained},
+		{"and becomes that group", abi.OpSetgid, with(user(st{}), func(s *st) { s.GIDEffective, s.GIDSaved, s.GIDFs = 42, 42, 42 }), with(user(st{}), func(s *st) { s.GIDReal, s.GIDEffective, s.GIDSaved, s.GIDFs = 42, 42, 42, 42 }), true, event.PrivGained},
+		{"an exploit", abi.OpCommit, user(st{}), host(st{CapPermitted: sysAdmin}), true, event.PrivGained},
 		{"sudo becomes root", abi.OpSetresuid, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDReal = 0 }), true, event.PrivGained},
 		{"su becomes another user", abi.OpSetuid, setUserID(st{}), with(setUserID(st{}), func(s *st) { s.UIDReal, s.UIDEffective, s.UIDSaved, s.UIDFs = 1001, 1001, 1001, 1001 }), true, event.PrivGained},
 		{"another group", abi.OpSetgid, user(st{}), with(user(st{}), func(s *st) { s.GIDEffective = 42 }), true, event.PrivGained},

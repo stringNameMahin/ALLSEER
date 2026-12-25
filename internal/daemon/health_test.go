@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -185,6 +188,62 @@ func TestDropsDuringACheckAreNotSilentProbes(t *testing.T) {
 	}
 	if s, _ := r.client.GetSession(context.Background(), sid); s == nil || s.State != session.StateActive {
 		t.Fatalf("session = %+v, want still active", s)
+	}
+}
+
+// lockedBuffer is a log that can be read while the daemon writes it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// The kernel tells nobody when it leaves a probe run out, so the daemon does:
+// in the status, and in the log once for each increase.
+func TestSkippedProbeRunsAreReported(t *testing.T) {
+	t.Parallel()
+	var logs lockedBuffer
+	var n atomic.Int32
+	r := newRigWith(t, policy.ModeMonitor, time.Minute, func(r *rig, o *Options) {
+		o.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		o.HealthEvery, o.HealthTimeout = time.Millisecond, 100*time.Millisecond
+		o.Prober = func(ctx context.Context, path string) (int, func() error, func() error, error) {
+			n.Add(1)
+			return fakeProber(r.tel, probeReports)(ctx, path)
+		}
+	})
+	r.start(t, "run the go tests")
+	told := func() int { return strings.Count(logs.String(), "the kernel skipped probe runs") }
+	another := func() {
+		t.Helper()
+		want := n.Load() + 1
+		waitFor(t, "another check", func() bool { return n.Load() >= want })
+	}
+	another()
+	if told() != 0 || r.d.status().SkippedRuns != 0 {
+		t.Fatalf("reported skipped runs where there were none: %s", logs.String())
+	}
+	r.tel.skipped.Store(5)
+	waitFor(t, "the log to say so", func() bool { return told() > 0 })
+	another()
+	if told() != 1 || r.d.status().SkippedRuns != 5 {
+		t.Errorf("told %d times of %d runs, want once of 5", told(), r.d.status().SkippedRuns)
+	}
+	r.tel.skipped.Store(7)
+	waitFor(t, "the log to say so again", func() bool { return told() > 1 })
+	if !strings.Contains(logs.String(), "since_last=2 total=7") {
+		t.Errorf("the increase was not told of: %s", logs.String())
 	}
 }
 

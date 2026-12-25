@@ -70,6 +70,7 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 		ProgConnectEnter, ProgConnectExit,
 		ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename,
 		ProgPathUnlink, ProgPathRmdir, ProgPathChmod, ProgPathTruncate, ProgPathSymlink, ProgPtraceAccess, ProgMountNS,
+		ProgExecCreds, ProgCredCommit,
 	}, ProgPrivPairs()...)
 
 	got := make(map[string]bool)
@@ -90,23 +91,25 @@ func TestProbeTableNamesEveryAttachableProgram(t *testing.T) {
 	}
 }
 
-// Forty programs: the twenty-six tracepoint programs, the fentry/fexit
+// Forty-two programs: the twenty-six tracepoint programs, the fentry/fexit
 // pair on do_sys_openat2, and the fentry hooks on security_file_open,
 // security_socket_connect, security_unix_stream_connect, security_path_link,
 // security_path_rename, security_path_unlink, _rmdir, _chmod, _truncate and
-// _symlink, security_ptrace_access_check and copy_mnt_ns.
-func TestProbeTableIsFortyPrograms(t *testing.T) {
-	if n := len(AllProbes()); n != 40 {
-		t.Errorf("AllProbes() = %d programs, want 40", n)
+// _symlink, security_ptrace_access_check, copy_mnt_ns,
+// security_bprm_committing_creds and commit_creds.
+func TestProbeTableIsFortyTwoPrograms(t *testing.T) {
+	if n := len(AllProbes()); n != 42 {
+		t.Errorf("AllProbes() = %d programs, want 42", n)
 	}
 }
 
-// Twenty-six degradation units, never forty. Two sched singletons, thirteen
-// enter/exit pairs, the two removals and ten fentry singletons.
-func TestProbeFamiliesAreTwentySixUnits(t *testing.T) {
+// Twenty-seven degradation units, never forty-two. Two sched singletons,
+// thirteen enter/exit pairs, the two removals, the two privilege gains and ten
+// fentry singletons.
+func TestProbeFamiliesAreTwentySevenUnits(t *testing.T) {
 	families := AllProbeFamilies()
-	if len(families) != 26 {
-		t.Fatalf("AllProbeFamilies() = %d units, want 26", len(families))
+	if len(families) != 27 {
+		t.Fatalf("AllProbeFamilies() = %d units, want 27", len(families))
 	}
 
 	singletons, pairs := 0, 0
@@ -123,8 +126,25 @@ func TestProbeFamiliesAreTwentySixUnits(t *testing.T) {
 	if singletons != 12 {
 		t.Errorf("%d singleton families, want 12", singletons)
 	}
-	if pairs != 14 {
-		t.Errorf("%d paired families, want 14", pairs)
+	if pairs != 15 {
+		t.Errorf("%d paired families, want 15", pairs)
+	}
+}
+
+func TestCheckProbeNames(t *testing.T) {
+	for _, c := range []struct {
+		names []string
+		says  string
+	}{
+		{nil, ""},
+		{[]string{FamilyOpenat, FamilyPathDelete, ProgConnectExit}, ""},
+		{[]string{FamilyOpenat, "opnat"}, `"opnat"`},
+		{[]string{""}, `""`},
+	} {
+		err := CheckProbeNames(c.names)
+		if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+			t.Errorf("CheckProbeNames(%q) = %v, want it to name %q", c.names, err, c.says)
+		}
 	}
 }
 
@@ -158,6 +178,7 @@ func TestPrivilegeFamilyReportsOnlyItsOwnKind(t *testing.T) {
 		{PrivFamilyFor("unshare"), capability.KindPrivNamespace},
 		{PrivFamilyFor("setns"), capability.KindPrivNamespace},
 		{PrivFamilyFor("seccomp"), capability.KindPrivSeccomp},
+		{FamilyPrivilegeGain, capability.KindPrivEscalate},
 	}
 
 	for _, tc := range cases {
@@ -173,8 +194,8 @@ func TestPrivilegeFamilyReportsOnlyItsOwnKind(t *testing.T) {
 
 	// The union is what the event type advertises, and it is wider than any one
 	// family. That is the whole reason this is computed per family.
-	if n := len(CapabilitiesFor(abi.EvtPrivChange)); n != 4 {
-		t.Fatalf("CapabilitiesFor(EvtPrivChange) = %d kinds, want 4", n)
+	if n := len(CapabilitiesFor(abi.EvtPrivChange)); n != 5 {
+		t.Fatalf("CapabilitiesFor(EvtPrivChange) = %d kinds, want 5", n)
 	}
 }
 
@@ -261,13 +282,16 @@ func TestHalfAPairObservesNothing(t *testing.T) {
 	}
 }
 
-// The fentry hook is what makes an incomplete openat pair survivable: the kinds
+// The fentry hook is what makes a missing openat pair survivable: the kinds
 // stay observable because every open still reaches security_file_open. What is
 // lost is the openat entry point itself - the return value, the dirfd and the
 // opens that failed during path resolution - and coverage has to say so rather
 // than report the kinds as whole.
-func TestFileOpenKeepsOpensObservableWhenTheOpenatPairIsIncomplete(t *testing.T) {
-	cov := ComputeCoverage(withDetached(allAttached(), ProgOpenatExit))
+//
+// Both programs are gone, because the collector takes the other one off: with
+// openat_enter alone the hook would leave every open to an exit that never runs.
+func TestFileOpenKeepsOpensObservableWithoutTheOpenatPair(t *testing.T) {
+	cov := ComputeCoverage(withDetached(allAttached(), ProgOpenatEnter, ProgOpenatExit))
 
 	if !cov.Degraded {
 		t.Error("an incomplete openat family does not report Degraded")
@@ -278,8 +302,8 @@ func TestFileOpenKeepsOpensObservableWhenTheOpenatPairIsIncomplete(t *testing.T)
 			openat = f
 		}
 	}
-	if openat.Complete || len(openat.Missing) != 1 {
-		t.Errorf("openat family = %+v, want incomplete with one missing program", openat)
+	if openat.Complete || len(openat.Missing) != 2 {
+		t.Errorf("openat family = %+v, want incomplete with both programs missing", openat)
 	}
 
 	for _, k := range []capability.Kind{
@@ -305,7 +329,7 @@ func TestFileOpenKeepsOpensObservableWhenTheOpenatPairIsIncomplete(t *testing.T)
 // refused open reaches nothing. Coverage must report that as a reduction to
 // successes only, and as a loss a full build would not have, not as health.
 func TestLosingThePairReducesOpensToSuccessesOnly(t *testing.T) {
-	cov := ComputeCoverage(withDetached(allAttached(), ProgOpenatExit))
+	cov := ComputeCoverage(withDetached(allAttached(), ProgOpenatEnter, ProgOpenatExit))
 
 	read := gapFor(cov, capability.KindFileRead)
 	if read == nil {
@@ -390,7 +414,8 @@ func TestEveryOpenEntryPointIsWatchedWhenFullyAttached(t *testing.T) {
 func TestOptionalProgramsAreTheFentryHooksOnly(t *testing.T) {
 	opt := OptionalPrograms()
 	if want := []string{ProgFileOpen, ProgSocketConnect, ProgUnixConnect, ProgPathLink, ProgPathRename,
-		ProgPathUnlink, ProgPathRmdir, ProgPathChmod, ProgPathTruncate, ProgPathSymlink, ProgPtraceAccess, ProgMountNS}; !slices.Equal(opt, want) {
+		ProgPathUnlink, ProgPathRmdir, ProgPathChmod, ProgPathTruncate, ProgPathSymlink, ProgPtraceAccess, ProgMountNS,
+		ProgExecCreds, ProgCredCommit}; !slices.Equal(opt, want) {
 		t.Fatalf("OptionalPrograms() = %v, want only %v", opt, want)
 	}
 	for _, d := range AllProbes() {
@@ -615,8 +640,8 @@ func TestCoverageRoundTripsThroughJSON(t *testing.T) {
 		t.Errorf("Unobservable = %d kinds after round trip, want %d",
 			len(back.Unobservable), len(cov.Unobservable))
 	}
-	if len(back.Probes) != 40 {
-		t.Errorf("Probes = %d after round trip, want 40", len(back.Probes))
+	if len(back.Probes) != 42 {
+		t.Errorf("Probes = %d after round trip, want 42", len(back.Probes))
 	}
 
 	var missing []string
@@ -714,7 +739,7 @@ func TestBugReportFlagsAFloorBreach(t *testing.T) {
 func TestBugReportOnAHealthyLoadReportsNoFailures(t *testing.T) {
 	report := ComputeCoverage(allAttached()).BugReport()
 
-	if !strings.Contains(report, "All 26 probe families attached.") {
+	if !strings.Contains(report, "All 27 probe families attached.") {
 		t.Errorf("healthy report does not say so\n\n%s", report)
 	}
 	if strings.Contains(report, "Attach failures:") {

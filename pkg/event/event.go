@@ -391,6 +391,10 @@ type PrivPayload struct {
 	Effect PrivEffect `json:"effect,omitempty"`
 }
 
+// PrivOpExec is the operation of a program whose file gives it more than its
+// caller had: set-user-ID, set-group-ID or file capabilities.
+const PrivOpExec = "execve"
+
 // PrivEffect is what a call that sets identities, capabilities or a seccomp
 // filter did for the process that made it.
 type PrivEffect string
