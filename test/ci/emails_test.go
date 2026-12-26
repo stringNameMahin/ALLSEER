@@ -336,6 +336,9 @@ func TestCheckDebRefusesAnIdentity(t *testing.T) {
 			"etc/allseer/profiles/claude.yaml":        "x: 1\n",
 			"var/lib/allseer/.keep":                   "",
 		}
+		for _, name := range []string{"LICENSE", "LICENSE.bpf", "THIRD_PARTY_LICENSES", "copyright"} {
+			f["usr/share/doc/allseer/"+name] = "text\n"
+		}
 		for k, v := range extra {
 			f[k] = v
 		}

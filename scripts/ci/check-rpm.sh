@@ -45,6 +45,9 @@ want -rwxr-xr-x /usr/bin/allseerctl
 want -rw-r--r-- /usr/lib/allseer/allseer.bpf.o
 want -rw-r--r-- /usr/lib/systemd/system/allseerd.service
 want -rw-r--r-- /etc/allseer/allseerd.yaml
+want -rw-r--r-- /usr/share/doc/allseer/LICENSE
+want -rw-r--r-- /usr/share/doc/allseer/LICENSE.bpf
+want -rw-r--r-- /usr/share/doc/allseer/THIRD_PARTY_LICENSES
 want drwx------ /var/lib/allseer
 
 # c is a config file and n is noreplace: an upgrade keeps an operator's edits.

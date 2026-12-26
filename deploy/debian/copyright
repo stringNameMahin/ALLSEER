@@ -1,0 +1,17 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ALLSEER
+Source: https://github.com/stringNameMahin/ALLSEER
+Comment: What the programs contain of other projects, with their licenses, is in
+ /usr/share/doc/allseer/THIRD_PARTY_LICENSES.
+
+Files: *
+Copyright: 2026 Mahin Dhoke
+License: Apache-2.0
+ On Debian systems the text is in /usr/share/common-licenses/Apache-2.0, and a
+ copy is in /usr/share/doc/allseer/LICENSE.
+
+Files: usr/lib/allseer/allseer.bpf.o
+Copyright: 2026 Mahin Dhoke
+License: GPL-2.0-only
+ On Debian systems the text is in /usr/share/common-licenses/GPL-2, and a copy
+ is in /usr/share/doc/allseer/LICENSE.bpf.

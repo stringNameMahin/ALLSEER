@@ -152,9 +152,14 @@ func TestCheckRPMRefusesAnIdentity(t *testing.T) {
 		"etc/allseer/sensitivity.yaml":            "x: 1\n",
 		"etc/allseer/profiles/claude.yaml":        "x: 1\n",
 	}
+	docs := ""
+	for _, name := range []string{"LICENSE", "LICENSE.bpf", "THIRD_PARTY_LICENSES"} {
+		files["usr/share/doc/allseer/"+name] = "text\n"
+		docs += "%license /usr/share/doc/allseer/" + name + "\n"
+	}
 	section := func(config string) string {
 		return "/usr/bin/allseerd\n/usr/bin/allseer-shim\n/usr/bin/allseerctl\n" +
-			"/usr/lib/allseer/allseer.bpf.o\n/usr/lib/systemd/system/allseerd.service\n" +
+			"/usr/lib/allseer/allseer.bpf.o\n/usr/lib/systemd/system/allseerd.service\n" + docs +
 			config + " /etc/allseer/allseerd.yaml\n" + config + " /etc/allseer/rules.yaml\n" +
 			config + " /etc/allseer/sensitivity.yaml\n" + config + " /etc/allseer/profiles/claude.yaml\n%dir %attr(0700,root,root) /var/lib/allseer"
 	}

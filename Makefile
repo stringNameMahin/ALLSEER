@@ -127,6 +127,9 @@ install: ## Install the release build (run make release first; DESTDIR and PREFI
 	install -D -m 0755 $(BIN_DIR)/allseerctl $(DESTDIR)$(BINDIR)/allseerctl
 	install -D -m 0644 $(BPF_DIR)/allseer.bpf.o $(DESTDIR)$(LIBDIR)/allseer.bpf.o
 	install -D -m 0644 configs/allseerd.example.yaml $(DESTDIR)$(DOCDIR)/allseerd.example.yaml
+	install -m 0644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
+	install -m 0644 $(BPF_DIR)/LICENSE $(DESTDIR)$(DOCDIR)/LICENSE.bpf
+	install -m 0644 THIRD_PARTY_LICENSES $(DESTDIR)$(DOCDIR)/THIRD_PARTY_LICENSES
 	install -d -m 0755 $(DESTDIR)$(SYSCONFDIR) $(DESTDIR)$(SYSCONFDIR)/profiles $(DESTDIR)$(UNITDIR)
 	install -d -m 0700 $(DESTDIR)$(STATEDIR)
 	$(SUBST) deploy/systemd/allseerd.service.in > $(DESTDIR)$(UNITDIR)/allseerd.service
@@ -148,7 +151,7 @@ install: ## Install the release build (run make release first; DESTDIR and PREFI
 uninstall: ## Remove what make install installed, except configuration and the audit log
 	rm -f $(DESTDIR)$(BINDIR)/allseerd $(DESTDIR)$(BINDIR)/allseer-shim $(DESTDIR)$(BINDIR)/allseerctl
 	rm -f $(DESTDIR)$(LIBDIR)/allseer.bpf.o $(DESTDIR)$(UNITDIR)/allseerd.service
-	rm -f $(DESTDIR)$(DOCDIR)/allseerd.example.yaml
+	rm -f $(addprefix $(DESTDIR)$(DOCDIR)/,allseerd.example.yaml LICENSE LICENSE.bpf THIRD_PARTY_LICENSES)
 	-rmdir $(DESTDIR)$(LIBDIR) $(DESTDIR)$(DOCDIR) 2>/dev/null
 	@echo "kept $(DESTDIR)$(SYSCONFDIR) and $(DESTDIR)$(STATEDIR) (configuration and audit log)"
 
@@ -177,6 +180,7 @@ deb: ## Build a .deb from the release build (run make release first; needs dpkg-
 		-e "s|@LIBC@|$$(./scripts/ci/libc-version.sh $(DEB_ROOT)/usr/bin/*)|" \
 		deploy/debian/control.in > $(DEB_ROOT)/DEBIAN/control
 	install -m 0644 deploy/debian/conffiles $(DEB_ROOT)/DEBIAN/conffiles
+	install -m 0644 deploy/debian/copyright $(DEB_ROOT)/usr/share/doc/allseer/copyright
 	install -m 0755 deploy/debian/postinst deploy/debian/prerm deploy/debian/postrm $(DEB_ROOT)/DEBIAN/
 	dpkg-deb --root-owner-group --build $(DEB_ROOT) $(DEB_FILE)
 	./scripts/ci/check-deb.sh $(DEB_FILE)

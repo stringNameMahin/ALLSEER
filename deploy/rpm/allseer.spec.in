@@ -12,8 +12,8 @@ Name:           allseer
 Version:        @VERSION@
 Release:        1
 Summary:        Governance runtime for AI coding agents
-# Not chosen yet; the owner decides.
-License:        NOASSERTION
+# The programs, the kernel programs, and what is built into them.
+License:        Apache-2.0 AND GPL-2.0-only AND BSD-2-Clause AND BSD-3-Clause AND MIT
 URL:            https://github.com/stringNameMahin/ALLSEER
 Packager:       @MAINTAINER@
 
@@ -59,6 +59,9 @@ fi
 /usr/lib/systemd/system/allseerd.service
 %dir /usr/share/doc/allseer
 /usr/share/doc/allseer/allseerd.example.yaml
+%license /usr/share/doc/allseer/LICENSE
+%license /usr/share/doc/allseer/LICENSE.bpf
+%license /usr/share/doc/allseer/THIRD_PARTY_LICENSES
 %dir /etc/allseer
 %config(noreplace) /etc/allseer/allseerd.yaml
 %config(noreplace) /etc/allseer/rules.yaml

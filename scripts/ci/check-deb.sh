@@ -43,6 +43,10 @@ want -rwxr-xr-x /usr/bin/allseerctl
 want -rw-r--r-- /usr/lib/allseer/allseer.bpf.o
 want -rw-r--r-- /usr/lib/systemd/system/allseerd.service
 want -rw-r--r-- /etc/allseer/allseerd.yaml
+want -rw-r--r-- /usr/share/doc/allseer/LICENSE
+want -rw-r--r-- /usr/share/doc/allseer/LICENSE.bpf
+want -rw-r--r-- /usr/share/doc/allseer/THIRD_PARTY_LICENSES
+want -rw-r--r-- /usr/share/doc/allseer/copyright
 want drwx------ /var/lib/allseer/
 
 conffiles=$(dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./conffiles)
