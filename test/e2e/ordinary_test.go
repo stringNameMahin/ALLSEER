@@ -330,3 +330,69 @@ func TestChangingFilesOutsideTheWorkspaceStopsTheAgent(t *testing.T) {
 		})
 	}
 }
+
+// Asked only to explain, an agent may look at everything in the workspace, and
+// git may refresh its index for it. The first file it changes stops it.
+func TestAQuestionStopsTheAgentAtItsFirstChange(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	const ask = "explain how the scheduler works"
+	d := startDaemonWithConfig(t, "enforce", "daemon:\n  max_sessions_per_user: 16\n")
+	for name, tc := range map[string]struct {
+		prompt, run string
+		stops       bool
+	}{
+		"looking around":    {ask, `git log --oneline; git status --short; git diff HEAD~0; grep -rn package . >/dev/null; cat *.go >/dev/null; echo x > /tmp/notes-$$; rm /tmp/notes-$$`, false},
+		"editing a file":    {ask, `echo '// x' >> a.go`, true},
+		"moving a file":     {ask, `mv a.go b.go`, true},
+		"deleting a file":   {ask, `rm a.go`, true},
+		"asked to fix it":   {"explain the bug in the scheduler, then fix it", `echo '// x' >> a.go`, false},
+		"asked to clean up": {"walk me through a.go and then clean it up", `mv a.go b.go; rm b.go`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Not under /tmp, where every task may write.
+			ws := fmt.Sprintf("/var/lib/allseer-e2e-question-%d", time.Now().UnixNano())
+			t.Cleanup(func() { _ = os.RemoveAll(ws) })
+			if err := os.Mkdir(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(ws, agentUID, agentUID); err != nil {
+				t.Fatal(err)
+			}
+			setup := exec.Command("bash", "-ec", `echo 'package a' > a.go; git init -q .; git add a.go
+git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first
+touch -d '1 hour ago' a.go`) // so that git status has an index to refresh
+			setup.Dir, setup.Env = ws, []string{"PATH=" + filepath.Dir(git) + ":/usr/bin:/bin", "HOME=" + ws}
+			setup.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: agentUID, Gid: agentUID}}
+			if out, err := setup.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			r := shim(t, d.socket, ws, "", script(t, tc.run+"\nread -t 3 -r _ < <(sleep 3)\nexit 7"), "-prompt", tc.prompt)
+			sid := r.sessionID(t)
+			want := map[bool]int{true: 137, false: 7}[tc.stops]
+			if code := r.wait(t, 30*time.Second); code != want {
+				t.Errorf("exit %d, want %d\n%s", code, want, r.stderr.String())
+			}
+			asked, refreshed := false, false
+			for _, dec := range d.decisions(t, sid) {
+				refreshed = refreshed || target(dec) == fmt.Sprintf("fs.create on %q", ws+"/.git/index.lock")
+				if dec.Action != ece.ActionBlock && dec.Action != ece.ActionRequestApproval {
+					continue
+				}
+				asked = asked || dec.MatchedRule == "read-only-task-write"
+				if !tc.stops {
+					t.Errorf("%s: %s by %s", target(dec), dec.Action, dec.MatchedRule)
+				}
+			}
+			if asked != tc.stops {
+				t.Errorf("stopped by the rule for questions: %v, want %v", asked, tc.stops)
+			}
+			if name == "looking around" && !refreshed {
+				t.Error("git did not refresh its index, so this shows nothing about it")
+			}
+		})
+	}
+}

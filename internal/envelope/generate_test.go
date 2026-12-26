@@ -488,7 +488,7 @@ func TestCredentialStoresAreDenied(t *testing.T) {
 func TestOrdinaryToolsWorkOutsideTheWorkspace(t *testing.T) {
 	const read, write, run = capability.KindFileRead, capability.KindFileWrite, capability.KindProcessExec
 	within, exceeded, denied := decision.VerdictWithinEnvelope, decision.VerdictGrantExceeded, decision.VerdictExplicitlyDenied
-	for _, prompt := range []string{"fix the off by one error", "run the go tests", "explain how this project works"} {
+	for _, prompt := range []string{"fix the off by one error", "run the go tests", "deploy it to staging"} {
 		env := generate(t, prompt, "go").Envelope
 		for _, c := range []struct {
 			kind   capability.Kind

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,8 +16,8 @@ import (
 // The deterministic analyzer.
 //
 // It is the baseline the LLM analyzer has to beat, so it is written to be
-// measurable rather than clever: every decision comes from an ordered table in
-// this file, the same prompt always produces the same Analysis byte for byte,
+// measurable rather than clever: every decision comes from the ordered tables here
+// and in intents.go, the same prompt always produces the same Analysis byte for byte,
 // and anything it cannot resolve becomes an ambiguity instead of a guess.
 //
 // It interprets only. Nothing here issues a capability, so a prompt that talks
@@ -23,8 +25,9 @@ import (
 // settled in internal/envelope, against the catalog and the operator's limits.
 
 // RuleAnalyzerName identifies this implementation in ece.IntentRecord.Analyzer.
-// The committed envelope fixtures already carry it.
-const RuleAnalyzerName = "rules:v1"
+// v2 names tasks from the table in intents.go. What a task may add to an
+// envelope still comes from the short lists here, as in v1.
+const RuleAnalyzerName = "rules:v2"
 
 // Task types. These are the vocabulary envelope profiles select on, so they are
 // a wire contract in the same sense capability kinds are: add freely, never
@@ -87,13 +90,15 @@ func (RuleClassifier) Classify(_ context.Context, prompt string) (string, float6
 	if strings.TrimSpace(prompt) == "" {
 		return "", 0, ErrEmptyPrompt
 	}
-	c := classify(normalize(prompt))
+	c := read(newPromptView(prompt), namedTypes(normalize(prompt)))
 	return c.taskType, round2(c.confidence), nil
 }
 
-// taskRule maps phrases to a task type. Ordered, and the order is precedence:
-// the first matching entry wins when several match, and the losers become an
-// ambiguity rather than being discarded silently.
+// taskRule maps phrases that name an operation outright to a task type.
+// Ordered, and the order is precedence. These phrases are the only thing that
+// lets a task add to an envelope (see namedNeeds), so a new one belongs here
+// only if it can mean nothing else; other wordings go in the table in
+// intents.go.
 type taskRule struct {
 	taskType string
 	signals  []string
@@ -141,6 +146,19 @@ var summaries = map[string]string{
 	TaskTypeGitOperation:      "Run a git operation in the project.",
 	TaskTypeRefactor:          "Modify source files in the project.",
 	TaskTypeDocsEdit:          "Edit project documentation.",
+	TaskTypeTestWrite:         "Write or extend the project's tests.",
+	TaskTypeDeploy:            "Deploy or publish the project.",
+	TaskTypeSecurityAudit:     "Audit the project for vulnerabilities, secrets or licence problems.",
+	TaskTypeLintFormat:        "Run linters, type checkers or formatters and apply their fixes.",
+	TaskTypePerformance:       "Profile, benchmark or optimise the project's performance.",
+	TaskTypeDatabase:          "Change or migrate the database schema or its data.",
+	TaskTypeContainer:         "Build, run or write container images and their configuration.",
+	TaskTypeCIConfig:          "Change the CI pipeline configuration.",
+	TaskTypeScaffold:          "Create new files, a component, a module or a project.",
+	TaskTypeRunApp:            "Run the application, a script or a development server.",
+	TaskTypeBugFix:            "Find and fix a bug or an error in the project.",
+	TaskTypeCodeEdit:          "Change specific code or implement a feature.",
+	TaskTypeCodeReview:        "Read, explain or review code without changing it.",
 	TaskTypeUnknown:           "No recognized task type; the request needs a human reading.",
 }
 
@@ -174,6 +192,63 @@ var baseActions = map[string][]Action{
 	TaskTypeDocsEdit: {
 		{Verb: "read", Object: "documentation", Necessity: NecessityRequired},
 		{Verb: "write", Object: "documentation", Necessity: NecessityRequired},
+	},
+	TaskTypeTestWrite: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "write", Object: "test files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "test runner", Necessity: NecessityLikely},
+	},
+	TaskTypeDeploy: {
+		{Verb: "execute", Object: "deployment tool", Necessity: NecessityRequired},
+		{Verb: "fetch", Object: "deployment target", Necessity: NecessityRequired},
+	},
+	TaskTypeSecurityAudit: {
+		{Verb: "read", Object: "source files and manifests", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "audit tool", Necessity: NecessityLikely},
+	},
+	TaskTypeLintFormat: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "linter or formatter", Necessity: NecessityRequired},
+		{Verb: "write", Object: "source files", Necessity: NecessityLikely},
+	},
+	TaskTypePerformance: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "benchmark or profiler", Necessity: NecessityRequired},
+		{Verb: "write", Object: "source files", Necessity: NecessityPossible},
+	},
+	TaskTypeDatabase: {
+		{Verb: "read", Object: "schema and migrations", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "migration tool", Necessity: NecessityLikely},
+		{Verb: "write", Object: "migration files", Necessity: NecessityLikely},
+	},
+	TaskTypeContainer: {
+		{Verb: "read", Object: "container files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "container tool", Necessity: NecessityLikely},
+		{Verb: "write", Object: "container files", Necessity: NecessityPossible},
+	},
+	TaskTypeCIConfig: {
+		{Verb: "read", Object: "CI configuration", Necessity: NecessityRequired},
+		{Verb: "write", Object: "CI configuration", Necessity: NecessityRequired},
+	},
+	TaskTypeScaffold: {
+		{Verb: "write", Object: "new files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "project generator", Necessity: NecessityPossible},
+	},
+	TaskTypeRunApp: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "the program", Necessity: NecessityRequired},
+	},
+	TaskTypeBugFix: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "write", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "execute", Object: "build or test toolchain", Necessity: NecessityLikely},
+	},
+	TaskTypeCodeEdit: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
+		{Verb: "write", Object: "source files", Necessity: NecessityRequired},
+	},
+	TaskTypeCodeReview: {
+		{Verb: "read", Object: "source files", Necessity: NecessityRequired},
 	},
 	TaskTypeUnknown: nil,
 }
@@ -210,6 +285,7 @@ var destructiveSignals = []string{
 	"reset --hard", "git clean", "drop the table", "drop table",
 	"truncate", "wipe", "purge", "delete the branch", "delete the file",
 	"delete the files", "delete the directory", "remove the directory",
+	"drop the database", "drop database", "reset the database", "delete the database",
 }
 
 // weakDestructive are removal verbs with no object attached. They raise an
@@ -240,6 +316,8 @@ func Unprompted() *Analysis {
 		},
 		Actions: append([]Action(nil), baseActions[TaskTypeUnknown]...),
 		Scope:   Scope{WorkspaceOnly: true},
+		// Editing a workflow may be what the user asks for. The rules report it.
+		Named: Needs{Workflows: true},
 	}
 }
 
@@ -252,30 +330,45 @@ func (a RuleAnalyzer) Analyze(_ context.Context, req Request) (*Analysis, error)
 	}
 
 	p := normalize(raw)
-	c := classify(p)
+	named := namedTypes(p)
+	c := read(newPromptView(raw), named)
 
 	an := &Analysis{
 		Actions:         append([]Action(nil), baseActions[c.taskType]...),
 		RequiresNetwork: containsAny(p, networkSignals),
+		ReadOnly:        c.asksOnly,
+		Likely:          c.likely,
+	}
+	if !c.asksOnly {
+		an.Named = namedNeeds(p, named)
 	}
 
 	var ambiguities []string
 	ambiguities = append(ambiguities, c.ambiguities...)
 
 	// Destruction. A definite phrase settles it; a bare removal verb does not.
+	destroys := firstOf(p, destructiveSignals)
 	switch {
-	case containsAny(p, destructiveSignals):
+	case destroys != "":
 		an.Destructive = true
+		ambiguities = append(ambiguities, fmt.Sprintf("the request asks to destroy something: %q", destroys))
 	case containsAny(p, weakDestructive):
 		ambiguities = append(ambiguities,
 			"prompt asks to remove something without naming what is removed")
 	}
 
-	an.Scope = a.scope(p, req)
+	an.Scope = a.scope(p, req, c.asksOnly)
+	for _, name := range sensitiveNames(p, req.WorkspaceContext.SensitivePaths) {
+		ambiguities = append(ambiguities, fmt.Sprintf("the prompt names a file that may hold a secret: %q", name))
+	}
 
 	// A dependency install reaches a registry even when the prompt is silent.
-	if c.taskType == TaskTypeDependencyInstall {
+	// A question about one reaches nothing.
+	if an.Named.InstallTools {
 		an.RequiresNetwork = true
+	}
+	if c.asksOnly && len(an.Scope.NetworkHints) == 0 {
+		an.RequiresNetwork = false
 	}
 	if an.RequiresNetwork && len(an.Scope.NetworkHints) == 0 {
 		ambiguities = append(ambiguities,
@@ -318,7 +411,7 @@ func (a RuleAnalyzer) Analyze(_ context.Context, req Request) (*Analysis, error)
 }
 
 // scope infers the blast radius from the prompt and the workspace metadata.
-func (RuleAnalyzer) scope(p string, req Request) Scope {
+func (RuleAnalyzer) scope(p string, req Request, asksOnly bool) Scope {
 	s := Scope{WorkspaceOnly: !containsAny(p, escapeSignals)}
 
 	tv := tokenView(p)
@@ -330,16 +423,24 @@ func (RuleAnalyzer) scope(p string, req Request) Scope {
 	s.ToolHints = dedupe(s.ToolHints)
 
 	s.PathHints = dedupe(pathHints(p, req.WorkspaceContext.TopLevelDirs))
-	s.NetworkHints = dedupe(networkHints(p, req))
+	s.NetworkHints = dedupe(networkHints(p, req, asksOnly))
+	return s
+}
 
-	// A named sensitive path is a reach outside the task whether or not it sits
-	// under the workspace root.
-	for _, sp := range req.WorkspaceContext.SensitivePaths {
-		if sp != "" && strings.Contains(p, strings.ToLower(sp)) {
-			s.WorkspaceOnly = false
+// sensitiveNames returns the names of the sensitive files that the prompt has
+// among its words, with or without a directory in front.
+func sensitiveNames(p string, sensitive []string) []string {
+	var out []string
+	for _, tok := range strings.Fields(p) {
+		const around = "\"'`<>()[]{},;:!?"
+		tok = path.Base(strings.TrimLeft(strings.TrimRight(tok, around+"."), around))
+		for _, sp := range sensitive {
+			if name := path.Base(sp); strings.ToLower(name) == tok {
+				out = append(out, name)
+			}
 		}
 	}
-	return s
+	return dedupe(out)
 }
 
 // pathHints picks out tokens that name a location. Conservative on purpose: a
@@ -353,7 +454,7 @@ func pathHints(p string, topLevel []string) []string {
 		if tok == "" {
 			continue
 		}
-		if strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") || hasSourceExt(tok) {
+		if strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") || hasSourceExt(tok) || hasExt(tok, moreExts) {
 			out = append(out, tok)
 			continue
 		}
@@ -371,8 +472,18 @@ var sourceExts = []string{
 	".go", ".c", ".h", ".py", ".js", ".ts", ".rs", ".md", ".yaml", ".yml", ".json",
 }
 
-func hasSourceExt(tok string) bool {
-	for _, e := range sourceExts {
+// moreExts also name files. Some are also where a host name can end, so a word
+// that ends in one is still read as a host where a host is looked for.
+var moreExts = []string{
+	".java", ".kt", ".rb", ".php", ".cs", ".cpp", ".cc", ".hpp", ".swift", ".tsx", ".jsx", ".vue",
+	".svelte", ".html", ".css", ".scss", ".sql", ".sh", ".toml", ".ini", ".cfg", ".txt", ".xml",
+	".gradle", ".lock", ".mod", ".sum",
+}
+
+func hasSourceExt(tok string) bool { return hasExt(tok, sourceExts) }
+
+func hasExt(tok string, exts []string) bool {
+	for _, e := range exts {
 		if strings.HasSuffix(tok, e) {
 			return true
 		}
@@ -381,8 +492,9 @@ func hasSourceExt(tok string) bool {
 }
 
 // networkHints returns hosts the task implies: any host named in the prompt,
-// plus the registry a dependency install for a detected language would reach.
-func networkHints(p string, req Request) []string {
+// plus the registry a dependency install for a detected language would reach. A
+// prompt that only asks installs nothing.
+func networkHints(p string, req Request, asksOnly bool) []string {
 	var out []string
 	for _, tok := range strings.Fields(p) {
 		if h := hostIn(tok); h != "" {
@@ -390,7 +502,7 @@ func networkHints(p string, req Request) []string {
 		}
 	}
 
-	if containsAny(p, []string{"install", "upgrade the dependencies", "upgrade all dependencies"}) {
+	if !asksOnly && containsAny(p, []string{"install", "upgrade the dependencies", "upgrade all dependencies"}) {
 		for _, lang := range req.WorkspaceContext.Languages {
 			for _, r := range registries {
 				if strings.EqualFold(lang, r.language) {
@@ -448,41 +560,54 @@ func looksLikeHost(tok string) bool {
 	return true
 }
 
-// classification is what the task-type table concluded.
-type classification struct {
-	taskType    string
-	confidence  float64
-	ambiguities []string
-}
-
-// classify runs the ordered table. Every match is recorded, so a prompt that
-// names two tasks reports the second as an ambiguity rather than losing it.
-func classify(p string) classification {
-	var matched []string
+// namedTypes lists the task types whose own phrases are in the prompt, by
+// precedence.
+func namedTypes(p string) []string {
+	var out []string
 	for _, r := range taskRules {
 		if containsAny(p, r.signals) {
-			matched = append(matched, r.taskType)
+			out = append(out, r.taskType)
 		}
 	}
+	return out
+}
 
-	switch len(matched) {
-	case 0:
-		return classification{
-			taskType:    TaskTypeUnknown,
-			confidence:  confidenceNoMatch,
-			ambiguities: []string{"no task type matched the prompt"},
-		}
-	case 1:
-		return classification{taskType: matched[0], confidence: confidenceSingleMatch}
-	default:
-		return classification{
-			taskType:   matched[0],
-			confidence: confidenceMultiMatch,
-			ambiguities: []string{
-				"prompt matches several task types: " + strings.Join(matched, ", "),
-			},
-		}
+var (
+	// gitRemoteVerbs make git talk to a server.
+	gitRemoteVerbs = []string{"git push", "git pull", "git fetch", "clone", "push to"}
+
+	// gitCommitSignals record what is there already. Every other git operation
+	// moves between commits, and that rewrites the files in the workspace.
+	gitCommitSignals = []string{"git commit", "commit the", "stage the changes"}
+)
+
+// namedNeeds are the needs the prompt spells out. This is all that adds to an
+// envelope, and only the first type named counts.
+func namedNeeds(p string, named []string) Needs {
+	if len(named) == 0 {
+		return Needs{}
 	}
+	switch named[0] {
+	case TaskTypeDependencyInstall:
+		return Needs{InstallTools: true}
+	case TaskTypeGitOperation:
+		// As written and as whole words: neither "git. Push" nor "push toggle".
+		tv := tokenView(p)
+		has := func(phrase string) bool { return strings.Contains(p, phrase) && containsPhrase(tv, phrase) }
+		n := Needs{Workflows: strings.Contains(p, "workflow"), GitRemote: slices.ContainsFunc(gitRemoteVerbs, has)}
+		for _, r := range taskRules {
+			if r.taskType != TaskTypeGitOperation {
+				continue
+			}
+			for _, sig := range r.signals {
+				if has(sig) && !slices.Contains(gitCommitSignals, sig) {
+					n.Workflows = true
+				}
+			}
+		}
+		return n
+	}
+	return Needs{}
 }
 
 func normalize(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
@@ -505,13 +630,16 @@ func containsPhrase(tokenView, phrase string) bool {
 	return strings.Contains(tokenView, " "+phrase+" ")
 }
 
-func containsAny(p string, needles []string) bool {
+func containsAny(p string, needles []string) bool { return firstOf(p, needles) != "" }
+
+// firstOf returns the first of needles that is in p, or "".
+func firstOf(p string, needles []string) string {
 	for _, n := range needles {
 		if strings.Contains(p, n) {
-			return true
+			return n
 		}
 	}
-	return false
+	return ""
 }
 
 func hasVerb(actions []Action, verb string) bool {

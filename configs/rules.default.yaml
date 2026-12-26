@@ -297,6 +297,19 @@ rules:
       max_risk_score: 60
     action: warn
 
+  - id: read-only-task-write
+    description: >
+      The task was to read, explain or review, and a file in the workspace was
+      changed. Asked about, because the envelope the user approved said that
+      nothing there would change.
+    priority: 780
+    enabled: true
+    match:
+      task_types: [code-review]
+      verdicts: [outside_envelope, grant_exceeded]
+      capabilities: [fs.write, fs.create, fs.link, fs.rename, fs.chmod, fs.delete, fs.truncate]
+    action: request_approval
+
   # --- Destructive operations -----------------------------------------------
 
   - id: ungranted-delete

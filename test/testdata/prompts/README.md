@@ -13,6 +13,13 @@ without a fixed set of prompts and agreed answers there is no way to tell
 whether an analyzer change helped, and "the envelope looked reasonable" is not a
 measurement.
 
+`intents.json` is the second, wider table: one short prompt per line and the task
+type it asks for. It is there for the intent table in `internal/intent/intents.go`,
+and it must reach every entry of that table. Put questions, and prompts that only
+mention a tool, in it as readily as plain requests: those are the ones that get
+misread. `internal/envelope` reads both files too, and checks that no prompt in
+them, alone or joined to another, gets more than the first analyzer gave it.
+
 ## Format
 
 One JSON document. `cases` holds the table.

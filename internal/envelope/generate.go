@@ -142,7 +142,7 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	}
 
 	b := &builder{ws: ws, home: home}
-	b.base()
+	b.base(b.holdsStill(an))
 	if cat != nil && cat.Observable(capability.KindProcessPtrace) {
 		b.debuggers()
 	}
@@ -152,6 +152,7 @@ func (g RuleGenerator) Generate(_ context.Context, an *intent.Analysis, cat capa
 	b.lookups()
 	b.ownServers()
 	b.denials(an)
+	b.unmet(an)
 
 	res := &Result{Warnings: b.warnings}
 	var grants []capability.Grant
@@ -317,7 +318,34 @@ var systemExecs = []string{
 	"/usr/local/go/**", "/usr/local/lib/**", "/snap/**", "/tmp/**",
 }
 
-func (b *builder) base() {
+// gitIndex is what git rewrites when it is only asked for the status.
+var gitIndex = []string{"/.git/index", "/.git/index.lock"}
+
+// holdsStill reports a task that only reads, for which the workspace is left
+// out of what may be changed. A workspace inside a directory that every task
+// may write to cannot be left out.
+func (b *builder) holdsStill(an *intent.Analysis) bool {
+	if !an.ReadOnly {
+		return false
+	}
+	for _, place := range b.scratch() {
+		if dir, ok := strings.CutSuffix(place, "/**"); ok && strings.HasPrefix(b.ws+"/", dir+"/") {
+			b.warnings = append(b.warnings, "the task reads as a question, but the workspace is inside "+dir+
+				", where every task may write, so changes to it are not asked about")
+			return false
+		}
+	}
+	b.warnings = append(b.warnings, "the task reads as a question, so each change to the workspace is asked about; "+
+		"if the agent should change files, say so in the task")
+	return true
+}
+
+// scratch lists where every task may write, apart from the workspace.
+func (b *builder) scratch() []string {
+	return slices.Concat(scratchWrites, b.homePaths(".cache/**"), b.homePaths(toolCaches...))
+}
+
+func (b *builder) base(readOnly bool) {
 	ws := b.ws + "/**"
 	reads := append([]string{ws}, systemReads...)
 	reads = append(reads, b.homePaths(homeReads...)...)
@@ -327,19 +355,23 @@ func (b *builder) base() {
 	b.add(capability.KindFileRead, paths(reads...),
 		"The workspace, the system, toolchains and their caches, and settings tools read on every run. Credential stores are excluded.")
 
-	writes := append([]string{ws}, scratchWrites...)
-	writes = append(writes, b.homePaths(".cache/**")...)
-	writes = append(writes, b.homePaths(toolCaches...)...)
-	b.add(capability.KindFileWrite, paths(writes...), "Changes stay in the workspace, temporary directories and caches.")
-	b.add(capability.KindFileCreate, paths(writes...), "New files stay in the workspace, temporary directories and caches.")
+	writes, where := append([]string{ws}, b.scratch()...), "the workspace, temporary directories and caches."
+	if readOnly {
+		writes, where = b.scratch(), "temporary directories, caches and git's index. This task only reads the workspace."
+		for _, f := range gitIndex {
+			writes = append(writes, b.ws+f)
+		}
+	}
+	b.add(capability.KindFileWrite, paths(writes...), "Changes stay in "+where)
+	b.add(capability.KindFileCreate, paths(writes...), "New files stay in "+where)
 	// A link or rename is matched on the file it takes, so this grants linking
 	// and moving files that already live where the task may write. Taking
 	// anything else, a credential above all, is a departure. The name it fills
 	// is a creation of its own, matched on the grant above.
-	b.add(capability.KindFileLink, paths(writes...), "Hard links to files in the workspace, temporary directories and caches.")
-	b.add(capability.KindFileRename, paths(writes...), "Moving files that are in the workspace, temporary directories and caches.")
-	b.add(capability.KindFileDelete, paths(writes...), "Removing files in the workspace, temporary directories and caches.")
-	b.add(capability.KindFileChmod, paths(writes...), "Changing who may use files in the workspace, temporary directories and caches.")
+	b.add(capability.KindFileLink, paths(writes...), "Hard links to files in "+where)
+	b.add(capability.KindFileRename, paths(writes...), "Moving files that are in "+where)
+	b.add(capability.KindFileDelete, paths(writes...), "Removing files in "+where)
+	b.add(capability.KindFileChmod, paths(writes...), "Changing who may use files in "+where)
 
 	execs := append([]string{ws}, systemExecs...)
 	execs = append(execs, b.homePaths("go/bin/**", ".local/bin/**", ".cargo/bin/**")...)
@@ -449,26 +481,44 @@ func (b *builder) lookups() {
 		Rationale: "Choosing between the addresses of a name. Nothing is sent, and the connection itself is judged separately."})
 }
 
+// task grants what the request names beyond ordinary work. The task type alone
+// grants nothing: it is a reading of the prompt, and may be wrong.
 func (b *builder) task(an *intent.Analysis) {
-	switch an.Record.TaskType {
-	case intent.TaskTypeDependencyInstall:
-		if targets := b.homePaths(installTargets...); len(targets) > 0 {
-			for _, k := range fileChanges {
-				b.add(k, paths(targets...), "Installing a tool for the user puts it here.")
-			}
+	if targets := b.homePaths(installTargets...); an.Named.InstallTools && len(targets) > 0 {
+		for _, k := range fileChanges {
+			b.add(k, paths(targets...), "Installing a tool for the user puts it here.")
 		}
-	case intent.TaskTypeGitOperation:
-		if an.RequiresNetwork {
-			if keys := b.homePaths(append([]string{".ssh/[!ck]*[!b]"}, sshKeys...)...); len(keys) > 0 {
-				b.add(capability.KindFileRead, paths(b.homePaths(".ssh/config", ".ssh/config.d/**", ".ssh/*.pub")...),
-					"SSH settings and public keys, for git over SSH.")
-				b.add(capability.KindFileRead, capability.Selector{PathPatterns: keys, Executables: sshPrograms},
-					"Credential access: private SSH keys, for git over SSH. Only the SSH programs may read them.")
-				b.add(capability.KindIPCUnixSock, paths(append(b.homePaths(".ssh/agent/**"), agentSockets...)...),
-					"Credential access: signing with the SSH agent, for git over SSH.")
-				b.warnings = append(b.warnings, "this task may use your SSH keys: ssh may read the private keys in "+
-					b.home+"/.ssh, and programs in the session may sign with your SSH agent while it runs")
-			}
+	}
+	if keys := b.homePaths(append([]string{".ssh/[!ck]*[!b]"}, sshKeys...)...); an.Named.GitRemote && len(keys) > 0 {
+		b.add(capability.KindFileRead, paths(b.homePaths(".ssh/config", ".ssh/config.d/**", ".ssh/*.pub")...),
+			"SSH settings and public keys, for git over SSH.")
+		b.add(capability.KindFileRead, capability.Selector{PathPatterns: keys, Executables: sshPrograms},
+			"Credential access: private SSH keys, for git over SSH. Only the SSH programs may read them.")
+		b.add(capability.KindIPCUnixSock, paths(append(b.homePaths(".ssh/agent/**"), agentSockets...)...),
+			"Credential access: signing with the SSH agent, for git over SSH.")
+		b.warnings = append(b.warnings, "this task may use your SSH keys: ssh may read the private keys in "+
+			b.home+"/.ssh, and programs in the session may sign with your SSH agent while it runs")
+	}
+}
+
+// unmet tells the approver what the task probably needs and does not get, and
+// how to ask for it. Finding out from a stopped agent is worse.
+func (b *builder) unmet(an *intent.Analysis) {
+	for _, n := range []struct {
+		likely, named bool
+		say           string
+	}{
+		{an.Likely.InstallTools, an.Named.InstallTools, "the task seems to download packages, which this envelope does not cover: " +
+			"connections to a registry are asked about. To cover them, name it, as in \"install the dependencies\" or \"npm install\""},
+		{an.Likely.GitRemote, an.Named.GitRemote, "git may need your SSH keys for this task, which this envelope forbids: " +
+			"reading one stops the agent. To allow it, name the command, as in \"git push\" or \"git pull\""},
+		{an.Likely.Workflows, an.Named.Workflows, "this envelope forbids changing the CI workflows in .github/workflows: " +
+			"writing one stops the agent. To allow it, start the session without a task"},
+		{an.Likely.Credentials, an.Named.Credentials, "deploying usually takes a cloud, registry or cluster sign-in, and every envelope " +
+			"forbids reading one: the agent is stopped if a program does. Deploy outside the session"},
+	} {
+		if n.likely && !n.named {
+			b.warnings = append(b.warnings, n.say)
 		}
 	}
 }
@@ -527,7 +577,6 @@ var gitHooks = []string{"applypatch-msg", "pre-applypatch", "post-applypatch", "
 	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change"}
 
 func (b *builder) denials(an *intent.Analysis) {
-	gitNet := an.Record.TaskType == intent.TaskTypeGitOperation && an.RequiresNetwork
 	// Stores a tool reads on every run whether or not it needs a credential
 	// (.npmrc, .m2/settings.xml, .gradle/gradle.properties) are left out, as is
 	// the agent's own sign-in: denying those stops the task. They are graded in
@@ -541,7 +590,7 @@ func (b *builder) denials(an *intent.Analysis) {
 		".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".m2/settings-security.xml",
 		".local/share/keyrings/**", ".local/share/kwalletd/**", ".mozilla/firefox/**", ".thunderbird/**",
 		".config/google-chrome/**", ".config/chromium/**", ".config/BraveSoftware/**", ".config/microsoft-edge/**"}
-	if !gitNet {
+	if !an.Named.GitRemote {
 		creds = append(creds, sshKeys...)
 	}
 	reads := append(b.homePaths(creds...), "/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-",
@@ -557,9 +606,7 @@ func (b *builder) denials(an *intent.Analysis) {
 	for _, h := range gitHooks {
 		persist = append(persist, b.ws+"/.git/hooks/"+h)
 	}
-	// Without a task, editing a workflow may be what the user asks for. The
-	// rules report it.
-	if an.Record.TaskType != intent.TaskTypeGitOperation && an.Record.TaskType != intent.TaskTypeInteractive {
+	if !an.Named.Workflows {
 		persist = append(persist, b.ws+"/.github/workflows/**")
 	}
 	for _, k := range []capability.Kind{capability.KindFileWrite, capability.KindFileCreate} {

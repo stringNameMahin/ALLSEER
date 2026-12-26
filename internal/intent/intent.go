@@ -85,8 +85,8 @@ type WorkspaceContext struct {
 	TopLevelDirs []string
 
 	// SensitivePaths flags known-sensitive locations found in the workspace
-	// (.env, credentials, key material) so the analyzer can reason about them
-	// without their contents ever being read.
+	// (.env, credentials, key material) by their full paths, so the analyzer can
+	// reason about them without their contents ever being read.
 	SensitivePaths []string
 }
 
@@ -108,9 +108,46 @@ type Analysis struct {
 	RequiresNetwork bool
 
 	// Destructive reports whether the task inherently destroys data: deleting
-	// files, force-pushing, dropping tables. Destructive tasks warrant human
-	// approval regardless of confidence.
+	// files, force-pushing, dropping tables. An ambiguity names what said so,
+	// which is how whoever approves the envelope learns of it.
 	Destructive bool
+
+	// ReadOnly reports a request that asks for an answer and for no change.
+	// The generator then leaves the workspace out of what may be changed.
+	ReadOnly bool
+
+	// Named are the needs the request spells out. Nothing else about a task
+	// adds to an ordinary envelope, so a wrong task type costs a wrong label
+	// and no permission.
+	Named Needs
+
+	// Likely are what such a request usually needs without spelling it out.
+	// The generator grants none of it and says how to ask for it.
+	Likely Needs
+}
+
+// Needs are what some tasks take beyond ordinary work in the workspace.
+type Needs struct {
+	// InstallTools: packages are downloaded, and tools are put where the
+	// user's own programs are.
+	InstallTools bool
+
+	// GitRemote: git talks to a server, which may take the user's SSH keys.
+	GitRemote bool
+
+	// Workflows: files under .github/workflows change, because git moves
+	// between commits or because the task is about them.
+	Workflows bool
+
+	// Credentials: a cloud, registry or cluster sign-in. No request can name
+	// this one, since every envelope denies those files.
+	Credentials bool
+}
+
+// with joins two sets of needs.
+func (n Needs) with(o Needs) Needs {
+	return Needs{n.InstallTools || o.InstallTools, n.GitRemote || o.GitRemote,
+		n.Workflows || o.Workflows, n.Credentials || o.Credentials}
 }
 
 // Action is one operation the task appears to require.

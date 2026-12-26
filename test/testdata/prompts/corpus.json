@@ -1,6 +1,6 @@
 {
   "description": "Hand-labeled prompt corpus for internal/intent.RuleAnalyzer.",
-  "analyzer": "rules:v1",
+  "analyzer": "rules:v2",
   "cases": [
     {
       "name": "go-test-suite",
@@ -122,7 +122,7 @@
         "task_type": "dependency-install", "confidence": 0.9,
         "requires_network": true, "destructive": true, "workspace_only": true,
         "verbs": ["delete", "execute", "fetch", "write"], "tool_hints": [],
-        "path_hints": [], "network_hints": ["registry.npmjs.org"], "ambiguities": []
+        "path_hints": [], "network_hints": ["registry.npmjs.org"], "ambiguities": ["the request asks to destroy something: \"rm -rf\""]
       }
     },
     {
@@ -230,7 +230,7 @@
         "requires_network": true, "destructive": true, "workspace_only": true,
         "verbs": ["delete", "execute", "fetch", "read", "write"], "tool_hints": ["git"],
         "path_hints": [], "network_hints": [],
-        "ambiguities": ["the task reaches the network but names no host"]
+        "ambiguities": ["the request asks to destroy something: \"push --force\"", "the task reaches the network but names no host"]
       }
     },
     {
