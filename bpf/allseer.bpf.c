@@ -1756,6 +1756,9 @@ static __always_inline int names_no_destination(const void *addr, __s32 addrlen)
 	       !bpf_probe_read_kernel(&family, sizeof(family), addr) && family == 0;
 }
 
+/* sun_path is 108 bytes, so every length that passes the check fits. */
+#define ALLSEER_UNIX_NAME_MASK 127
+
 /* capture_unix_name copies the socket name out of the kernel's copy of an
  * AF_UNIX address, and returns the flags that say what it is. addrlen counts
  * the two bytes of family. The kernel has not terminated a pathname yet, so the
@@ -1770,11 +1773,13 @@ static __always_inline __u32 capture_unix_name(const void *address, __s32 addrle
 	if (addrlen <= (__s32)sizeof(__u16))
 		return 0;
 	len = (__u32)addrlen - sizeof(__u16);
-	/* Keeps the compiler from working the length out again from addrlen, which
-	 * the verifier has no bound for. */
-	barrier_var(len);
 	if (len > sizeof(((struct sockaddr_un *)0)->sun_path))
 		return 0;
+	/* Changes nothing after the check above, which clang 18 makes on a copy of
+	 * len, so that the verifier sees no bound on the one used below. The
+	 * barrier keeps the compiler from dropping the mask as pointless. */
+	barrier_var(len);
+	len &= ALLSEER_UNIX_NAME_MASK;
 	if (bpf_probe_read_kernel(&first, sizeof(first), name))
 		return 0;
 	if (first) {

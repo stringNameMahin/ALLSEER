@@ -26,7 +26,8 @@ import (
 
 // RuleAnalyzerName identifies this implementation in ece.IntentRecord.Analyzer.
 // v2 names tasks from the table in intents.go. What a task may add to an
-// envelope still comes from the short lists here, as in v1.
+// envelope still comes from the short lists here, as in v1, and from the two
+// plain requests in requests.go.
 const RuleAnalyzerName = "rules:v2"
 
 // Task types. These are the vocabulary envelope profiles select on, so they are
@@ -95,10 +96,9 @@ func (RuleClassifier) Classify(_ context.Context, prompt string) (string, float6
 }
 
 // taskRule maps phrases that name an operation outright to a task type.
-// Ordered, and the order is precedence. These phrases are the only thing that
-// lets a task add to an envelope (see namedNeeds), so a new one belongs here
-// only if it can mean nothing else; other wordings go in the table in
-// intents.go.
+// Ordered, and the order is precedence. These phrases let a task add to an
+// envelope (see namedNeeds), so a new one belongs here only if it can mean
+// nothing else; other wordings go in the table in intents.go.
 type taskRule struct {
 	taskType string
 	signals  []string
@@ -331,7 +331,8 @@ func (a RuleAnalyzer) Analyze(_ context.Context, req Request) (*Analysis, error)
 
 	p := normalize(raw)
 	named := namedTypes(p)
-	c := read(newPromptView(raw), named)
+	view := newPromptView(raw)
+	c := read(view, named)
 
 	an := &Analysis{
 		Actions:         append([]Action(nil), baseActions[c.taskType]...),
@@ -340,7 +341,7 @@ func (a RuleAnalyzer) Analyze(_ context.Context, req Request) (*Analysis, error)
 		Likely:          c.likely,
 	}
 	if !c.asksOnly {
-		an.Named = namedNeeds(p, named)
+		an.Named = namedNeeds(p, named).with(Needs{GitRemote: view.pushes(), Workflows: view.changesWorkflow()})
 	}
 
 	var ambiguities []string
@@ -362,9 +363,9 @@ func (a RuleAnalyzer) Analyze(_ context.Context, req Request) (*Analysis, error)
 		ambiguities = append(ambiguities, fmt.Sprintf("the prompt names a file that may hold a secret: %q", name))
 	}
 
-	// A dependency install reaches a registry even when the prompt is silent.
-	// A question about one reaches nothing.
-	if an.Named.InstallTools {
+	// A dependency install reaches a registry, and git its server, even when the
+	// prompt is silent. A question about one reaches nothing.
+	if an.Named.InstallTools || an.Named.GitRemote {
 		an.RequiresNetwork = true
 	}
 	if c.asksOnly && len(an.Scope.NetworkHints) == 0 {
@@ -581,8 +582,8 @@ var (
 	gitCommitSignals = []string{"git commit", "commit the", "stage the changes"}
 )
 
-// namedNeeds are the needs the prompt spells out. This is all that adds to an
-// envelope, and only the first type named counts.
+// namedNeeds are the needs that the phrases in taskRules spell out. Only the
+// first type named counts.
 func namedNeeds(p string, named []string) Needs {
 	if len(named) == 0 {
 		return Needs{}

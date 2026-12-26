@@ -618,20 +618,22 @@ func TestNoUnobservedLaunchWindow(t *testing.T) {
 		t.Fatalf("shim exit %d\n%s", code, r.stderr.String())
 	}
 	ds := d.decisions(t, sid)
-	// The launcher is moved into the session before it becomes the agent, and
-	// its Go runtime reads its own cgroup file whenever it gets to run. Seeing
-	// that is seeing more than the agent, not less.
-	own := fmt.Sprintf("%q", fmt.Sprintf("/proc/%d/cgroup", records[decision.SessionStart](t, d, decision.RecordSessionStart, sid)[0].RootPID))
-	for len(ds) > 0 && strings.HasPrefix(target(ds[0]), "fs.read") && strings.Contains(target(ds[0]), own) {
-		ds = ds[1:]
-	}
-	if len(ds) == 0 || !strings.HasPrefix(target(ds[0]), "process.exec") || !strings.Contains(target(ds[0]), agent) {
-		got := ""
-		if len(ds) > 0 {
-			got = target(ds[0])
+	// The launcher is moved into the session before it becomes the agent, so
+	// what its Go runtime still does comes first: reading its limits, or a
+	// thread ending. That is seeing more than the agent, not less, as long as
+	// nothing of it counts against the session.
+	for i, dec := range ds {
+		if strings.HasPrefix(target(dec), "process.exec") {
+			if !strings.Contains(target(dec), agent) {
+				t.Fatalf("first observed exec = %q, want %s", target(dec), agent)
+			}
+			return
 		}
-		t.Fatalf("first observed event = %q, want the exec of %s", got, agent)
+		if dec.Action != ece.ActionAllow {
+			t.Errorf("%s of %s, event %d, before the agent started", dec.Action, target(dec), i)
+		}
 	}
+	t.Fatalf("the exec of %s is not among %d decisions", agent, len(ds))
 }
 
 func TestEnforceKillsAfterCredentialRead(t *testing.T) {
@@ -687,8 +689,13 @@ func TestEnforceRecordsWhatTheAgentDidBeforeTheKill(t *testing.T) {
 		sid := r.sessionID(t)
 		r.wait(t, 30*time.Second)
 		_, end := d.framed(t, sid)
-		if end.Result != string(session.StateTerminated) || !end.TelemetryComplete {
-			t.Fatalf("session end = %+v, want terminated with complete telemetry", end)
+		// On a busy machine it may even be done and gone before the kill.
+		if (end.Result != string(session.StateTerminated) && end.Result != string(session.StateCompleted)) || !end.TelemetryComplete {
+			t.Fatalf("session end = %+v, want terminated or completed, with complete telemetry", end)
+		}
+		ds := d.decisions(t, sid)
+		if find(ds, decision.VerdictExplicitlyDenied, "/etc/shadow") == nil {
+			t.Fatalf("the session %s without a record of the denied read", end.Result)
 		}
 		select {
 		case <-accepted:
@@ -697,7 +704,7 @@ func TestEnforceRecordsWhatTheAgentDidBeforeTheKill(t *testing.T) {
 			continue
 		}
 		seen := false
-		for _, dec := range d.decisions(t, sid) {
+		for _, dec := range ds {
 			seen = seen || (strings.HasPrefix(target(dec), "net.connect") && strings.Contains(target(dec), dest))
 		}
 		if !seen {

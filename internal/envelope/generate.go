@@ -499,6 +499,15 @@ func (b *builder) task(an *intent.Analysis) {
 		b.warnings = append(b.warnings, "this task may use your SSH keys: ssh may read the private keys in "+
 			b.home+"/.ssh, and programs in the session may sign with your SSH agent while it runs")
 	}
+	if an.Named.GitRemote && len(an.Scope.NetworkHints) == 0 {
+		b.warnings = append(b.warnings, "the task does not name the git server, so the connection to it is asked about, and stops "+
+			"the agent in enforce mode. To expect it, name the server, as in \"push my changes to github.com\"")
+	}
+	// A session without a task may change them too, and has no task to be told about.
+	if an.Named.Workflows && an.Record.TaskType != intent.TaskTypeInteractive {
+		b.warnings = append(b.warnings, "this task may change the CI workflows in .github/workflows, which run with your "+
+			"repository's access once pushed; each change is reported")
+	}
 }
 
 // unmet tells the approver what the task probably needs and does not get, and
@@ -511,9 +520,9 @@ func (b *builder) unmet(an *intent.Analysis) {
 		{an.Likely.InstallTools, an.Named.InstallTools, "the task seems to download packages, which this envelope does not cover: " +
 			"connections to a registry are asked about. To cover them, name it, as in \"install the dependencies\" or \"npm install\""},
 		{an.Likely.GitRemote, an.Named.GitRemote, "git may need your SSH keys for this task, which this envelope forbids: " +
-			"reading one stops the agent. To allow it, name the command, as in \"git push\" or \"git pull\""},
+			"reading one stops the agent. To allow it, ask for it, as in \"push my changes\" or \"git pull\""},
 		{an.Likely.Workflows, an.Named.Workflows, "this envelope forbids changing the CI workflows in .github/workflows: " +
-			"writing one stops the agent. To allow it, start the session without a task"},
+			"writing one stops the agent. To allow it, ask for it, as in \"update the github actions workflow\""},
 		{an.Likely.Credentials, an.Named.Credentials, "deploying usually takes a cloud, registry or cluster sign-in, and every envelope " +
 			"forbids reading one: the agent is stopped if a program does. Deploy outside the session"},
 	} {

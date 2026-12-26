@@ -370,7 +370,7 @@ EBPF_ENV := CGO_ENABLED=1 CGO_CFLAGS="-I$(LIBBPF_DIR)/include" \
 # Default-tag builds need no libbpf. This keeps a CGO_LDFLAGS inherited from the
 # caller's environment out of the CI jobs, so they link the same on any host.
 # The ebpf commands set their own CGO_LDFLAGS through EBPF_ENV.
-tools ci-lint ci-static ci-build ci-unit ci-integration ci-security release: CGO_LDFLAGS :=
+tools ci-lint ci-static ci-build ci-unit fuzz ci-integration ci-security release: CGO_LDFLAGS :=
 
 .PHONY: tools
 tools: ## Install every pinned CI tool into bin/tools
@@ -420,10 +420,15 @@ ci-build: ## CI job: binaries, BPF object, ebpf daemon, integration test binary
 	$(EBPF_ENV) $(GO) build -trimpath -tags ebpf -ldflags "$(LDFLAGS)" \
 		-o $(BIN_DIR)/allseerd-ebpf ./cmd/allseerd
 	$(EBPF_ENV) $(GO) build -tags ebpf ./...
-	$(EBPF_ENV) $(GO) test -c -tags ebpf -cover -covermode=atomic \
+	@# No debug data in the test programs: it is compressed, and a few bytes of
+	@# it look like an email address in about one build in five.
+	$(EBPF_ENV) $(GO) test -c -ldflags "-s -w" -tags ebpf -cover -covermode=atomic \
 		-coverpkg=./internal/telemetry/... -o $(CI_OUT)/telemetry-ebpf.test ./internal/telemetry
-	$(GO) test -c -o $(CI_OUT)/containment.test ./internal/containment
-	$(GO) test -c -o $(CI_OUT)/e2e.test ./test/e2e
+	$(GO) test -c -ldflags "-s -w" -o $(CI_OUT)/containment.test ./internal/containment
+	$(GO) test -c -ldflags "-s -w" -o $(CI_OUT)/e2e.test ./test/e2e
+	@# The workflow uploads these, and refuses to when one holds an address.
+	./scripts/ci/check-emails.sh $(BIN_DIR)/allseerd $(BIN_DIR)/allseerctl $(BIN_DIR)/allseer-shim \
+		$(BIN_DIR)/allseerd-ebpf $(CI_OUT)/telemetry-ebpf.test $(CI_OUT)/containment.test $(CI_OUT)/e2e.test
 	$(MAKE) install-check
 	$(MAKE) deb
 	@# CI always builds the .rpm; a host without rpmbuild says so instead.
@@ -442,14 +447,18 @@ ci-unit: ## CI job: unit tests with race detector and coverage
 		> $(CI_OUT)/unit.md; \
 	cat $(CI_OUT)/unit.md; \
 	if [ -n "$${GITHUB_STEP_SUMMARY:-}" ]; then cat $(CI_OUT)/unit.md >> "$$GITHUB_STEP_SUMMARY"; fi; \
+	if [ -n "$${GITHUB_ACTIONS:-}" ]; then ./scripts/ci/annotate-failures.sh "Unit tests" $(CI_OUT)/unit.json; fi; \
 	exit $$status
 
-FUZZTIME ?= 20s
+# A count, because Go can report its own time limit as a failure when it ends.
+# An input to the envelope target is a whole envelope, so it gets a tenth.
+FUZZCOUNT ?= 1000000
 .PHONY: fuzz
-fuzz: ## Feed each fuzz target new inputs for FUZZTIME (default 20s)
+fuzz: ## Feed each fuzz target FUZZCOUNT new inputs
 	@/usr/bin/env grep -rn --include='*_test.go' '^func Fuzz' internal pkg | sed 's|/[^/]*:[0-9]*:func | |; s|(.*||' | \
 	while read -r dir target; do \
-		echo "$$dir $$target"; $(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZTIME) "./$$dir" || exit 1; \
+		n=$(FUZZCOUNT); if [ "$$dir" = internal/envelope ]; then n=$$((n / 10)); fi; echo "$$dir $$target $$n"; \
+		$(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime "$${n}x" -fuzzminimizetime 10x "./$$dir" || exit 1; \
 	done
 
 # Runs the binary ci-build compiled, as root, from the package directory so the
@@ -483,6 +492,8 @@ ci-integration: ## CI job: ebpf telemetry, containment and end-to-end tests as r
 		$(CI_OUT)/integration.json $(CI_OUT)/integration-coverage.txt > $(CI_OUT)/integration.md; \
 	cat $(CI_OUT)/integration.md; \
 	if [ -n "$${GITHUB_STEP_SUMMARY:-}" ]; then cat $(CI_OUT)/integration.md >> "$$GITHUB_STEP_SUMMARY"; fi; \
+	if [ -n "$${GITHUB_ACTIONS:-}" ]; then ./scripts/ci/annotate-failures.sh \
+		"Integration tests ($$(uname -m), kernel $$(uname -r))" $(CI_OUT)/integration.json; fi; \
 	./scripts/ci/require-ran.sh $(CI_OUT)/integration.json $(REQUIRED_INTEGRATION_TESTS) || status=1; \
 	exit $$status
 

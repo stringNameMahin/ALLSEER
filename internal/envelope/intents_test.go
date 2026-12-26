@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -42,9 +43,22 @@ var (
 		"typescript": "registry.npmjs.org", "python": "pypi.org", "rust": "crates.io"}
 )
 
+var (
+	addedPush = regexp.MustCompile(`(^| )(git push|commit and push|push upstream|` +
+		`push (my|the|these|our|this|all|all the|all my) (change|commit|branch)(s?)|` +
+		`push (it )?to (origin|upstream|main|master|github|gitlab|the remote))( |$)`)
+	addedWorkflow = regexp.MustCompile(`(^| )(add|create|write|generate|set|make|update|change|edit|modify|fix|repair|` +
+		`correct|configure|extend|improve|rewrite|refactor|simplify|optimise|optimize|adjust|tweak|implement|introduce|` +
+		`bump|rename|remove|delete|replace) .*(github (action|workflow)s?( |$)|github/workflows)`)
+)
+
 // v1Analysis is what rules:v1 let the generator add for a prompt. The hosts are
 // the ones a may have: those the prompt spells out, and the registries of an
 // install.
+//
+// Two requests were added to it on purpose: a push in plain words or beside
+// other work, and a change to a GitHub Actions workflow. This bounds where they
+// may count. internal/intent tests where they do.
 func v1Analysis(prompt string, langs []string, a *intent.Analysis) *intent.Analysis {
 	p := strings.ToLower(strings.Join(strings.Fields(prompt), " "))
 	has := func(signals []string) bool {
@@ -59,7 +73,15 @@ func v1Analysis(prompt string, langs []string, a *intent.Analysis) *intent.Analy
 			break
 		}
 	}
-	an.RequiresNetwork = an.RequiresNetwork || an.Named.InstallTools
+	var words []string
+	for _, w := range strings.Fields(p) {
+		words = append(words, strings.Trim(w, "\"'`<>()[]{},;:.!?*-"))
+	}
+	text := strings.Join(strings.Fields(strings.Join(words, " ")), " ")
+	push := addedPush.MatchString(text)
+	an.Named.GitRemote = an.Named.GitRemote || push
+	an.Named.Workflows = an.Named.Workflows || addedWorkflow.MatchString(text)
+	an.RequiresNetwork = an.RequiresNetwork || an.Named.InstallTools || push
 	for _, h := range a.Scope.NetworkHints {
 		if strings.Contains(p, h) {
 			an.Scope.NetworkHints = append(an.Scope.NetworkHints, h)
@@ -309,8 +331,11 @@ func TestAQuestionAboutAWorkspaceInAScratchPlace(t *testing.T) {
 // What a task needs and does not get is said before it starts, and only then.
 func TestUnmetNeedsAreSaidUpFront(t *testing.T) {
 	for prompt, want := range map[string]string{
-		"push my changes":               "git may need your SSH keys",
-		"add a github actions workflow": "forbids changing the CI workflows",
+		"open a pull request":           "git may need your SSH keys",
+		"set up ci":                     "forbids changing the CI workflows",
+		"push my changes":               "this task may use your SSH keys",
+		"push the commits":              "the task does not name the git server",
+		"add a github actions workflow": "this task may change the CI workflows",
 		"deploy the app to staging":     "cloud, registry or cluster sign-in",
 		"yarn add lodash":               "connections to a registry are asked about",
 		"git push my changes":           "this task may use your SSH keys",
@@ -321,8 +346,19 @@ func TestUnmetNeedsAreSaidUpFront(t *testing.T) {
 		if want == "" && said != "" || !strings.Contains(said, want) {
 			t.Errorf("%q: warnings %q, want %q", prompt, said, want)
 		}
-		if strings.HasPrefix(prompt, "git push") && strings.Contains(said, "forbids") {
+		if strings.Contains(want, "this task may") && strings.Contains(said, "forbids") {
 			t.Errorf("%q names the push and is told it may not: %q", prompt, said)
 		}
+	}
+	if said := strings.Join(generate(t, "push my changes to github.com", "go").Warnings, "\n"); strings.Contains(said, "does not name the git server") {
+		t.Errorf("the server is named: %q", said)
+	}
+	// Without a task there is nothing the user asked for to be told about.
+	res, err := RuleGenerator{}.Generate(context.Background(), intent.Unprompted(), observable, wideParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := strings.Join(res.Warnings, "\n"); strings.Contains(said, "this task") {
+		t.Errorf("a session without a task: %q", said)
 	}
 }

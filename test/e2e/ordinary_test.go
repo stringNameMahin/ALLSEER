@@ -25,7 +25,7 @@ var ordinary = map[string]struct {
 }{
 	"a new repository": {[]string{"git"}, `
 git init -q . && echo a > a.txt && git add a.txt
-git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first
+git -c commit.gpgsign=false commit -qm first
 git log --oneline | grep -q first && git checkout -q -b topic && git status`},
 	"a dev server and a client": {[]string{"python3", "curl"}, `
 echo hello > index.html
@@ -36,7 +36,7 @@ curl -s http://localhost:$port/ | grep -q hello
 grep -q hello page && kill $server`},
 	"cleaning up after itself": {[]string{"git", "python3"}, `
 git init -q src && echo a > src/a && git -C src add a
-git -C src -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first
+git -C src -c commit.gpgsign=false commit -qm first
 git clone -q src copy && rm -rf src copy
 mkdir -p node_modules/.bin && for i in $(seq 40); do mkdir node_modules/p$i; touch node_modules/p$i/{a..z}.js; done
 chmod +x node_modules/p1/a.js && ln -s ../p1/a.js node_modules/.bin/a && ln -sf $PWD/node_modules /tmp/nm-$$ && rm /tmp/nm-$$
@@ -66,6 +66,11 @@ printf 'package p\nimport (\n"testing"\n"net/http"\n"net/http/httptest"\n)\nfunc
 go test ./...`},
 }
 
+// Git makes up an address from the host name where none is set, and asks the
+// name server for it on a host that does not list its own name.
+const identity = `
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@test GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@test`
+
 func TestOrdinaryWorkIsNotInterrupted(t *testing.T) {
 	d := startDaemonWithConfig(t, "enforce", "daemon:\n  max_sessions_per_user: 16\n")
 	for name, w := range ordinary {
@@ -79,7 +84,7 @@ func TestOrdinaryWorkIsNotInterrupted(t *testing.T) {
 				}
 				path = filepath.Dir(p) + ":" + path
 			}
-			r := shim(t, d.socket, workspace(t), "", script(t, "set -e\nexport PATH="+path+w.body))
+			r := shim(t, d.socket, workspace(t), "", script(t, "set -e\nexport PATH="+path+identity+w.body))
 			sid := r.sessionID(t)
 			if code := r.wait(t, 90*time.Second); code != 0 {
 				t.Errorf("exit %d\n%s", code, r.stderr.String())
@@ -363,7 +368,7 @@ func TestAQuestionStopsTheAgentAtItsFirstChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			setup := exec.Command("bash", "-ec", `echo 'package a' > a.go; git init -q .; git add a.go
-git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first
+git -c user.name=t -c user.email=t@test -c commit.gpgsign=false commit -qm first
 touch -d '1 hour ago' a.go`) // so that git status has an index to refresh
 			setup.Dir, setup.Env = ws, []string{"PATH=" + filepath.Dir(git) + ":/usr/bin:/bin", "HOME=" + ws}
 			setup.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: agentUID, Gid: agentUID}}

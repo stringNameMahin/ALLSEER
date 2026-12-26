@@ -359,10 +359,12 @@ func TestRuntimeAProcessHandleIsNotAnOpen(t *testing.T) {
 
 	var names []string
 	collectUntil(t, records, 3*time.Second, func(d decoded) bool {
-		if d.event.File != nil {
-			names = append(names, d.event.File.Path)
+		// Others in this cgroup, such as a CI runner's agent, open files too.
+		if d.event.File == nil || d.event.Process.PID != int32(os.Getpid()) {
+			return false
 		}
-		return d.event.File != nil && d.event.File.Path == target
+		names = append(names, d.event.File.Path)
+		return d.event.File.Path == target
 	})
 	if len(names) != 2 || !strings.HasPrefix(names[0], "pipe:[") || names[1] != target {
 		t.Errorf("opens reported: %q, want the pipe and then %q", names, target)

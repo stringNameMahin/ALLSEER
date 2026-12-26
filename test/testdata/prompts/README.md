@@ -18,7 +18,8 @@ type it asks for. It is there for the intent table in `internal/intent/intents.g
 and it must reach every entry of that table. Put questions, and prompts that only
 mention a tool, in it as readily as plain requests: those are the ones that get
 misread. `internal/envelope` reads both files too, and checks that no prompt in
-them, alone or joined to another, gets more than the first analyzer gave it.
+them, alone or joined to another, gets more than the first analyzer gave it, apart
+from a push and a GitHub Actions workflow it asks for (`internal/intent/requests.go`).
 
 ## Format
 

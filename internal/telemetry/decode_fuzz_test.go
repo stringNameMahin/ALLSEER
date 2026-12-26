@@ -75,6 +75,20 @@ func FuzzDecode(f *testing.F) {
 		f.Add(raw)
 	}
 
+	// Unix sockets, named by the kernel, by the process and without a path.
+	const info, whole = uint32(abi.AllseerPathInfo), uint32(abi.AllseerPathKernel | abi.AllseerDirComplete)
+	for _, c := range []struct {
+		name  string
+		flags uint32
+	}{{"docker.sock/run/", info | whole}, {"/run/docker.sock", info}, {"run/x.sock", info},
+		{"@/tmp/.X11-unix/X0", info | uint32(abi.AllseerPathAbstract)}} {
+		sock := newRecord(abi.EvtNetConnect)
+		put16(sock, offNetFamily, 1)
+		put32(sock, abi.OffsetEventPayload+abi.OffsetNetPayloadPathFlags, c.flags)
+		putStr(sock, abi.OffsetEventPayload+abi.OffsetNetPayloadPath, c.name)
+		f.Add(sock)
+	}
+
 	// A type outside the enum: the loaded object being newer than this binary.
 	f.Add(newRecord(abi.EventType(math.MaxUint32)))
 
@@ -153,8 +167,10 @@ func FuzzDecode(f *testing.F) {
 				set++
 			}
 		}
-		if set > 1 {
-			t.Fatalf("%d payloads on one event", set)
+		// A connect to a unix socket also names the socket, as a file.
+		socket := e.Capability == capability.KindIPCUnixSock
+		if set > 1 && !(socket && set == 2 && e.Network != nil && e.File != nil) {
+			t.Fatalf("%d payloads on one %s event", set, e.Capability)
 		}
 		switch e.Domain {
 		case capability.DomainFilesystem:
@@ -200,8 +216,10 @@ func FuzzDecode(f *testing.F) {
 		if !reflect.DeepEqual(e.Observation, capability.Observation{}) {
 			t.Fatalf("Observation = %+v; resolution runs after enrichment", e.Observation)
 		}
-		if e.File != nil && e.File.ResolvedPath != "" {
-			t.Fatalf("ResolvedPath = %q; the decoder must not resolve paths", e.File.ResolvedPath)
+		// A socket's name is final when the kernel gave it or when it is no path.
+		if f := e.File; f != nil && f.ResolvedPath != "" &&
+			!(socket && (f.KernelPath && f.ResolvedPath == f.Path || strings.HasPrefix(f.ResolvedPath, abstractRoot))) {
+			t.Fatalf("ResolvedPath = %q; the decoder must not resolve paths", f.ResolvedPath)
 		}
 		if e.Network != nil && e.Network.Hostname != "" {
 			t.Fatalf("Hostname = %q; the decoder must not correlate", e.Network.Hostname)

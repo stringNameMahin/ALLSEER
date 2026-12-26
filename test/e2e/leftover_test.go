@@ -126,17 +126,17 @@ func TestLeftoversAreFrozenAfterADaemonCrash(t *testing.T) {
 func TestShimNoticesItsSessionWasLostToARestart(t *testing.T) {
 	first := startDaemon(t, "monitor")
 	ws := workspace(t)
-	r := shim(t, first.socket, ws, "", script(t, "sleep 120"))
+	runs := filepath.Join(ws, "runs")
+	r := shim(t, first.socket, ws, "", script(t, "echo x > "+runs+"\nsleep 120"))
 	sid := r.sessionID(t)
 	group := filepath.Join(e.cgroups, sid)
 	t.Cleanup(func() { killGroup(group) })
+	// The agent itself, not the launcher that is in the cgroup before it: a
+	// daemon that dies while the session starts leaves nothing running.
 	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if b, _ := os.ReadFile(filepath.Join(group, "cgroup.procs")); len(strings.TrimSpace(string(b))) > 0 {
-			break
-		}
+	for !exists(runs) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the agent never ran in its cgroup:\n%s", r.stderr.String())
+			t.Fatalf("the agent never ran:\n%s", r.stderr.String())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

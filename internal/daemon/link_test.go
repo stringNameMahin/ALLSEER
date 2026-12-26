@@ -38,7 +38,7 @@ func TestLinkingADeniedFileIsADenial(t *testing.T) {
 
 	r.feed(t, sid, link("/home/dev/.ssh/id_rsa", r.ws+"/k"))
 	waitFor(t, "the kill", func() bool { _, k := r.groups.get(sid).state(); return k })
-	d := r.audit.all()[1]
+	d := r.recorded(t, 2)[1]
 	if d.Verdict != decision.VerdictExplicitlyDenied || d.Action != ece.ActionBlock || !d.Enforced {
 		t.Fatalf("credential link = %s %s enforced %v, want an enforced explicit denial", d.Verdict, d.Action, d.Enforced)
 	}

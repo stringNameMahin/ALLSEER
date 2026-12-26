@@ -472,6 +472,15 @@ func (r *rig) feed(t *testing.T, sid string, specs ...synth.Spec) {
 	}
 }
 
+// recorded returns the first n decisions once they are written. An agent is
+// stopped first and the decision recorded right after, so a test that saw the
+// kill may be ahead of the record.
+func (r *rig) recorded(t *testing.T, n int) []decision.Decision {
+	t.Helper()
+	waitFor(t, "the records", func() bool { return len(r.audit.all()) >= n })
+	return r.audit.all()
+}
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -692,7 +701,7 @@ func TestKernelPathReadIsBlockedLikeAnyOther(t *testing.T) {
 	r.feed(t, sid, kernelRead("/home/dev/.aws/credentials"))
 
 	waitFor(t, "the kill", func() bool { _, k := r.groups.get(sid).state(); return k })
-	recs := r.audit.all()
+	recs := r.recorded(t, 1)
 	if len(recs) != 1 || !recs[0].Enforced || recs[0].Action != ece.ActionBlock {
 		t.Fatalf("audit = %+v", recs)
 	}

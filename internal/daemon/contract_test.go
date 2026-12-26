@@ -79,7 +79,7 @@ func TestEnforceContainsBlockAndApprovalButNotWarn(t *testing.T) {
 	r.feed(t, sid, synth.Spec{Type: abi.EvtNetConnect, Ret: 0,
 		Net: &synth.Net{Family: 2, DestAddr: netip.MustParseAddr("127.0.0.1"), DestPort: 9}})
 	waitFor(t, "the kill", func() bool { _, k := r.groups.get(sid).state(); return k })
-	d := r.audit.all()[len(warns)]
+	d := r.recorded(t, len(warns)+1)[len(warns)]
 	if d.Action != ece.ActionRequestApproval || !d.Enforced {
 		t.Fatalf("unexpected egress: action %s enforced %v, want an enforced request_approval", d.Action, d.Enforced)
 	}

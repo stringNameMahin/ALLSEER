@@ -8,10 +8,10 @@ import (
 // The intent table names the task, so that whoever approves an envelope reads
 // "Change or migrate the database schema or its data" and not "no recognized
 // task type". It never adds to what the envelope allows. That comes from the
-// short lists in rules.go alone, whose phrases name an operation outright, and
-// the analysis carries it apart from the task type (see Needs). A wrong entry
-// here therefore costs a wrong label. A property test in internal/envelope
-// holds every envelope to what those lists give by themselves.
+// short lists in rules.go, whose phrases name an operation outright, and from
+// the two requests in requests.go. The analysis carries it apart from the task
+// type (see Needs). A wrong entry here therefore costs a wrong label. A
+// property test in internal/envelope holds every envelope to what those give.
 //
 // One reading does narrow an envelope: a prompt that only asks for an answer
 // becomes code-review, which leaves the workspace out of what may be changed.
@@ -226,8 +226,7 @@ var intentTable = compiled([]intentRule{
 	{name: "git-sync", taskType: TaskTypeGitOperation, phrases: []string{"pull the latest from", "pull the latest changes", "pull latest changes", "fetch the latest changes", "fetch the latest commits", "pull from origin", "pull from upstream", "fetch from origin", "fetch upstream",
 		"sync with upstream", "sync with main",
 		"git fetch", "clone the repo", "clone the repository", "git clone"}},
-	{name: "git-push", taskType: TaskTypeGitOperation, phrases: []string{"push my commits", "push the commits", "push this branch",
-		"push the changes", "push my changes", "push the branch", "commit and push", "push upstream"}},
+	{name: "git-push", taskType: TaskTypeGitOperation, phrases: pushPhrases},
 	{name: "git-commit", taskType: TaskTypeGitOperation, phrases: []string{
 		"commit my changes", "commit these changes", "commit everything", "commit all changes",
 		"make a commit", "write a commit message", "commit message", "git add"}},
@@ -639,17 +638,35 @@ type word struct {
 	// leads reports a place where a request puts its verb: the start of a
 	// sentence, or after a word such as "and", "to" or "please".
 	leads bool
+	// gap is what stands between the word and the one before it.
+	gap gap
 }
+
+// gap is the punctuation in front of a word.
+type gap uint8
+
+const (
+	gapNone     gap = iota
+	gapClause       // a comma, a colon, a bracket or a dash
+	gapSentence     // the end of a sentence, or a new line
+)
 
 func newPromptView(raw string) promptView {
 	p := normalize(raw)
 	v := promptView{p: p, tv: tokenView(p)}
 	for _, line := range strings.Split(strings.ToLower(raw), "\n") {
-		leads := true
+		leads, before := true, gapSentence
 		for _, tok := range strings.Fields(line) {
 			text := strings.Trim(tok, "\"'`<>()[]{},;:.!?*-")
 			if text != "" {
-				v.words = append(v.words, word{text, leads})
+				v.words = append(v.words, word{text, leads, before})
+				before = gapNone
+			}
+			switch end := tok[len(tok)-1:]; {
+			case strings.ContainsAny(end, ".;!?"):
+				before = gapSentence
+			case text == "" || strings.ContainsAny(end, ",:)"):
+				before = max(before, gapClause)
 			}
 			leads = text == "" || strings.ContainsAny(tok[len(tok)-1:], ",;:.!?)") || slices.Contains(leaders, text)
 		}

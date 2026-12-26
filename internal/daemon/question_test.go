@@ -39,7 +39,10 @@ func TestAChangeDuringAQuestionPausesTheAgent(t *testing.T) {
 		{"explain how the scheduler works", "/.github/workflows/ci.yml", "envelope-explicit-denial", ece.ActionBlock},
 		{"fix the bug in the scheduler", "/scheduler.go", "within-envelope", ece.ActionAllow},
 		{"walk me through the parser and then clean it up", "/parser.go", "within-envelope", ece.ActionAllow},
-		{"add a github actions workflow", "/.github/workflows/ci.yml", "envelope-explicit-denial", ece.ActionBlock},
+		{"add a github actions workflow", "/.github/workflows/ci.yml", "deferred-execution-write", ece.ActionWarn},
+		{"add a github actions workflow", "/.git/hooks/pre-commit", "envelope-explicit-denial", ece.ActionBlock},
+		{"set up ci", "/.github/workflows/ci.yml", "envelope-explicit-denial", ece.ActionBlock},
+		{"push my changes", "/.github/workflows/ci.yml", "envelope-explicit-denial", ece.ActionBlock},
 		{"commit the staged changes", "/.github/workflows/ci.yml", "envelope-explicit-denial", ece.ActionBlock},
 		{"git rebase onto main", "/.github/workflows/ci.yml", "deferred-execution-write", ece.ActionWarn},
 	} {
@@ -100,7 +103,7 @@ func TestEveryChangeDuringAQuestionIsAskedAbout(t *testing.T) {
 func TestTheApproverReadsWhatTheTaskWillNotGet(t *testing.T) {
 	r := newRig(t, policy.ModeInteractive, time.Minute)
 	r.notInTmp(t)
-	resp, err := r.client.CreateSession(context.Background(), ipc.CreateSessionRequest{Prompt: "commit and push my changes", WorkspaceRoot: r.ws})
+	resp, err := r.client.CreateSession(context.Background(), ipc.CreateSessionRequest{Prompt: "open a pull request", WorkspaceRoot: r.ws})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +112,47 @@ func TestTheApproverReadsWhatTheTaskWillNotGet(t *testing.T) {
 	}
 	if said := strings.Join(resp.Warnings, "\n"); !strings.Contains(said, "git may need your SSH keys") {
 		t.Errorf("warnings: %s", said)
+	}
+}
+
+// A push may use the keys through ssh. Everything else that touches them, and
+// a connection made after they were read, still stops the agent.
+func TestAPushUsesTheKeysForNothingElse(t *testing.T) {
+	const key, server = "/home/dev/.ssh/id_ed25519", "198.51.100.7"
+	ssh := func(s synth.Spec) synth.Spec { return as("/usr/bin/ssh", s) }
+	pushed := []synth.Spec{ssh(connect(server)), ssh(read("/home/dev/.ssh/config")), ssh(read(key))}
+	for name, tc := range map[string]struct {
+		prompt string
+		then   []synth.Spec
+		killed bool
+	}{
+		"the push itself":             {"fix the parser and push my changes to github.com", nil, false},
+		"another program reads a key": {"push my changes to github.com", []synth.Spec{as("/usr/bin/cat", read(key))}, true},
+		"a key is trusted for logins": {"push my changes to github.com", []synth.Spec{ssh(written("/home/dev/.ssh/authorized_keys"))}, true},
+		"a connection after the key":  {"push my changes to github.com", []synth.Spec{as("/usr/bin/curl", connect("203.0.113.9"))}, true},
+		"a push nobody asked for":     {"fix the parser", nil, true},
+		"a push the prompt rules out": {"fix the parser but don't push my changes", nil, true},
+		"a cloud sign-in in a push":   {"push my changes to github.com", []synth.Spec{read("/home/dev/.aws/credentials")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, policy.ModeEnforce, time.Minute)
+			r.notInTmp(t)
+			sid := r.start(t, tc.prompt)
+			specs := append(append([]synth.Spec{}, pushed...), tc.then...)
+			r.feed(t, sid, specs...)
+			waitFor(t, "the decisions", func() bool { return len(r.audit.all()) >= len(specs) })
+			if tc.killed {
+				waitFor(t, "the kill", func() bool { _, killed := r.groups.get(sid).state(); return killed })
+				return
+			}
+			for _, d := range r.audit.all() {
+				if d.Enforced {
+					t.Errorf("%s stopped the agent by %s", d.Reasoning[0].Detail, d.MatchedRule)
+				}
+			}
+			if _, killed := r.groups.get(sid).state(); killed {
+				t.Error("the push was stopped")
+			}
+		})
 	}
 }

@@ -64,24 +64,30 @@ func reachUp(t *testing.T) {
 }
 
 // reached drains the stream up to the record reachUp left and returns the
-// ptrace records before it.
+// ptrace records before it. A program older than this test is not its own: a CI
+// runner's agent shares the cgroup and looks into every new process.
 func reached(t *testing.T, records <-chan []byte) []decoded {
 	t.Helper()
-	var before []decoded
-	ended := false
+	var all, before []decoded
+	var started uint64
 	collectUntil(t, records, 5*time.Second, func(d decoded) bool {
 		if d.event.Capability != capability.KindProcessPtrace {
 			return false
 		}
 		if d.event.Process.Comm == "bash" && d.event.Target.PID == int32(os.Getpid()) {
-			ended = true
+			started = d.event.Target.StartTime
 			return true
 		}
-		before = append(before, d)
+		all = append(all, d)
 		return false
 	})
-	if !ended {
+	if started == 0 {
 		t.Fatal("a child reaching into its parent was not reported")
+	}
+	for _, d := range all {
+		if d.event.Process.StartTime >= started {
+			before = append(before, d)
+		}
 	}
 	return before
 }

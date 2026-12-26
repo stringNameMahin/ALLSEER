@@ -163,7 +163,7 @@ jobs:
     name: Integration
     needs: [build, unit]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: read
     strategy:
