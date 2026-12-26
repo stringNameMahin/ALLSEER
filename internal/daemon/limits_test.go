@@ -274,6 +274,38 @@ func TestHubDeliversOnlyToWhoMaySee(t *testing.T) {
 	}
 }
 
+// A client that was told its stream is open misses nothing after that, and one
+// past the cap is told so instead of getting a feed with nothing in it.
+func TestAStreamIsOpenOnceItSaysSo(t *testing.T) {
+	skipAsRoot(t)
+	r := newRig(t, policy.ModeMonitor, time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sid := r.start(t, "run the go tests")
+	for i := range maxStreamsPerUID {
+		if _, err := r.client.StreamDecisions(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+		r.d.hub.mu.Lock()
+		subscribed := len(r.d.hub.subs)
+		r.d.hub.mu.Unlock()
+		if subscribed != i+1 {
+			t.Fatalf("stream %d was reported open with %d subscribed", i+1, subscribed)
+		}
+	}
+	if _, err := r.client.StreamDecisions(ctx, sid); !isCode(err, ipc.ErrCodeBusy) {
+		t.Fatalf("stream past the cap = %v, want busy", err)
+	}
+	if _, err := r.client.StreamApprovals(ctx); err != nil {
+		t.Fatalf("approvals, which have no cap = %v", err)
+	}
+	r.d.approvals.mu.Lock()
+	defer r.d.approvals.mu.Unlock()
+	if len(r.d.approvals.subs) != 1 {
+		t.Fatalf("%d approval subscribers, want 1", len(r.d.approvals.subs))
+	}
+}
+
 // One user cannot open streams without bound, and a stream that falls
 // behind is dropped and counted instead of stalling the pipeline.
 func TestHubCapsStreamsAndDropsLaggards(t *testing.T) {

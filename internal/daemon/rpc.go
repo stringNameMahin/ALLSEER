@@ -166,33 +166,8 @@ func (d *Daemon) Call(ctx context.Context, peer ipc.Peer, method string, params 
 	return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown method %q", method)
 }
 
-var _ ipc.StreamChecker = (*Daemon)(nil)
-
-// CheckStream implements ipc.StreamChecker. Stream checks the same again.
-func (d *Daemon) CheckStream(_ context.Context, peer ipc.Peer, method string, params json.RawMessage) error {
-	switch method {
-	case ipc.MethodStreamDecisions:
-		var req ipc.SessionRequest
-		if len(params) > 0 {
-			if err := decode(params, &req); err != nil {
-				return err
-			}
-		}
-		if err := d.ungoverned(peer, method); err != nil {
-			return err
-		}
-		if req.SessionID != "" {
-			return d.authorize(peer, req.SessionID)
-		}
-		return nil
-	case ipc.MethodStreamApprovals:
-		return d.ungoverned(peer, method)
-	}
-	return ipc.Errorf(ipc.ErrCodeInvalidRequest, "unknown stream %q", method)
-}
-
 // Stream implements ipc.Handler.
-func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, params json.RawMessage, send func(any) error) error {
+func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, params json.RawMessage, open func() error, send func(any) error) error {
 	switch method {
 	case ipc.MethodStreamDecisions:
 		var req ipc.SessionRequest
@@ -216,6 +191,9 @@ func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, param
 			return err
 		}
 		defer d.hub.unsubscribe(id)
+		if err := open(); err != nil {
+			return nil
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -235,6 +213,9 @@ func (d *Daemon) Stream(ctx context.Context, peer ipc.Peer, method string, param
 		}
 		id, ch := d.approvals.subscribe()
 		defer d.approvals.unsubscribe(id)
+		if err := open(); err != nil {
+			return nil
+		}
 		for _, req := range d.approvals.list(func(sid string) bool { return d.authorize(peer, sid) == nil }) {
 			if err := send(req); err != nil {
 				return nil

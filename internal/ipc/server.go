@@ -28,9 +28,11 @@ func (p Peer) Root() bool { return p.UID == 0 }
 type Handler interface {
 	// Call answers one request.
 	Call(ctx context.Context, peer Peer, method string, params json.RawMessage) (any, error)
-	// Stream sends items until ctx ends or it returns. ctx ends when the client
-	// disconnects.
-	Stream(ctx context.Context, peer Peer, method string, params json.RawMessage, send func(any) error) error
+	// Stream calls open once nothing sent from then on can be missed, and then
+	// sends items until ctx ends or it returns. The client's call returns at
+	// open. An error before that is the answer to the call, so a refusal never
+	// looks like a feed with nothing in it. ctx ends when the client disconnects.
+	Stream(ctx context.Context, peer Peer, method string, params json.RawMessage, open func() error, send func(any) error) error
 }
 
 // Connection limits. Any local user can connect, so without them one user
@@ -41,13 +43,6 @@ const (
 	firstLineTimeout      = 5 * time.Second
 	maxAcceptBackoff      = time.Second
 )
-
-// StreamChecker is implemented by a Handler that can refuse a stream before
-// it is acknowledged. The refusal then reaches the client as an error, not as
-// a feed that opens and closes with nothing in it.
-type StreamChecker interface {
-	CheckStream(ctx context.Context, peer Peer, method string, params json.RawMessage) error
-}
 
 // SocketServer serves Handler on a Unix socket.
 type SocketServer struct {
@@ -293,39 +288,35 @@ func (s *SocketServer) serveConn(ctx context.Context, cancel context.CancelFunc,
 	}
 
 	if IsStream(req.Method) {
-		if sc, ok := s.Handler.(StreamChecker); ok {
-			if err := sc.CheckStream(ctx, peer, req.Method, req.Params); err != nil {
-				_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = writeJSON(c, response{Error: AsError(err)})
-				return
-			}
-		}
 		// The client sends nothing more; a read returning means it went away.
 		go func() {
 			_, _ = r.ReadByte()
 			cancel()
 		}()
 		var mu sync.Mutex
-		mu.Lock()
-		err := writeJSON(c, response{OK: true})
-		mu.Unlock()
-		if err != nil {
-			return
+		opened := false
+		write := func(r response) error {
+			mu.Lock()
+			defer mu.Unlock()
+			_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			return writeJSON(c, r)
+		}
+		open := func() error {
+			opened = true
+			return write(response{OK: true})
 		}
 		send := func(v any) error {
+			if !opened {
+				return Errorf(ErrCodeInternal, "%s sent an item before it was open", req.Method)
+			}
 			b, err := json.Marshal(v)
 			if err != nil {
 				return err
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			return writeJSON(c, response{OK: true, Result: b})
+			return write(response{OK: true, Result: b})
 		}
-		if err := s.Handler.Stream(ctx, peer, req.Method, req.Params, send); err != nil && ctx.Err() == nil {
-			mu.Lock()
-			_ = writeJSON(c, response{Error: AsError(err)})
-			mu.Unlock()
+		if err := s.Handler.Stream(ctx, peer, req.Method, req.Params, open, send); err != nil && ctx.Err() == nil {
+			_ = write(response{Error: AsError(err)})
 		}
 		return
 	}

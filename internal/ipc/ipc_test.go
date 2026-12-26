@@ -29,7 +29,10 @@ func (h *testHandler) Call(_ context.Context, peer Peer, method string, params j
 	return nil, Errorf(ErrCodeInvalidRequest, "unknown method %q", method)
 }
 
-func (h *testHandler) Stream(ctx context.Context, _ Peer, _ string, _ json.RawMessage, send func(any) error) error {
+func (h *testHandler) Stream(ctx context.Context, _ Peer, _ string, _ json.RawMessage, open func() error, send func(any) error) error {
+	if err := open(); err != nil {
+		return err
+	}
 	for i := 0; i < 3; i++ {
 		if err := send(decision.Decision{ID: string(rune('a' + i))}); err != nil {
 			return err

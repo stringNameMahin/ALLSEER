@@ -25,13 +25,16 @@ func (h *countingHandler) Call(context.Context, Peer, string, json.RawMessage) (
 	return StatusResponse{Version: "test", ProtocolVersion: ProtocolVersion}, nil
 }
 
-func (h *countingHandler) Stream(ctx context.Context, _ Peer, _ string, _ json.RawMessage, _ func(any) error) error {
-	<-ctx.Done()
-	return nil
-}
-
-// CheckStream refuses every stream.
-func (h *countingHandler) CheckStream(context.Context, Peer, string, json.RawMessage) error {
+// Stream refuses the decisions before it opens, and the approvals after.
+func (h *countingHandler) Stream(_ context.Context, _ Peer, method string, _ json.RawMessage, open func() error, send func(any) error) error {
+	if err := send("too early"); err == nil {
+		return Errorf(ErrCodeInternal, "an item was sent before the stream was open")
+	}
+	if method == MethodStreamApprovals {
+		if err := open(); err != nil {
+			return err
+		}
+	}
 	return Errorf(ErrCodePermissionDenied, "streams are refused here")
 }
 
@@ -181,6 +184,14 @@ func TestRefusedStreamReturnsItsError(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || e.Code != ErrCodePermissionDenied {
 		t.Fatalf("refused stream = %v, want permission_denied", err)
+	}
+	// Refused once it is open, it is a feed that ends.
+	ch, err := c.StreamApprovals(context.Background())
+	if err != nil {
+		t.Fatalf("a stream that opened = %v", err)
+	}
+	if item, more := <-ch; more {
+		t.Fatalf("a refused stream delivered %+v", item)
 	}
 }
 

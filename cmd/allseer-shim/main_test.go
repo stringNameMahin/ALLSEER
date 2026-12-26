@@ -64,7 +64,10 @@ func (f *fakeDaemon) Call(ctx context.Context, _ ipc.Peer, method string, params
 	return nil, ipc.Errorf(ipc.ErrCodeInvalidRequest, "unexpected %s", method)
 }
 
-func (f *fakeDaemon) Stream(ctx context.Context, _ ipc.Peer, _ string, _ json.RawMessage, _ func(any) error) error {
+func (f *fakeDaemon) Stream(ctx context.Context, _ ipc.Peer, _ string, _ json.RawMessage, open func() error, _ func(any) error) error {
+	if err := open(); err != nil {
+		return err
+	}
 	<-ctx.Done()
 	return nil
 }
